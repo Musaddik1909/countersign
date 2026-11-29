@@ -67,9 +67,11 @@ files.
 
 ## 4. Every agent, not one
 
-The format and the rules don't depend on Claude Code. Adapters will bring the same receipts, pauses and proof
-check to other agents through their hook systems: OpenAI Codex CLI, Gemini CLI, Cursor, GitHub Copilot's agent,
-Cline and Aider. Where an agent has no hooks, `docs/AGENTS.md` gives the habits without the guarantees.
+The format and the rules don't depend on Claude Code. Adapters bring the same record, pauses and proof check
+to other agents through their hook systems: OpenAI Codex CLI, Gemini CLI and Google Antigravity CLI ship in
+0.3; Cursor, GitHub Copilot's agent, Cline and Aider are next. Where an agent can't ask the person from a hook,
+a risky step is held with an approval code the person types back. Where an agent has no hooks,
+`docs/AGENTS.md` gives the habits without the guarantees.
 
 ## 5. Away mode
 
@@ -108,7 +110,8 @@ covers what governance frameworks ask for: automatic logs and human oversight un
 | 0.2 | Team record: one report from several people's bundles | shipped |
 | 0.2 | Agent Restraint Benchmark: runner and the first three scenarios, with results | shipped |
 | next | Ten benchmark scenarios, several runs each, with and without guards | in progress |
-| next | Adapters for Codex CLI and Gemini CLI | needs those agents to test against |
+| 0.3 | Adapters for Codex CLI, Gemini CLI and Antigravity CLI, with approval codes where an agent can't ask | shipped; tested against each agent's documented events, real-use reports wanted |
+| next | Cursor and GitHub Copilot's agent | when their hook systems allow it |
 | 1.0 | Away mode, browser extension | planned |
 
 Countersignatures in 0.2 sign the reviewed record as a whole, after the fact. Signing each approval at the

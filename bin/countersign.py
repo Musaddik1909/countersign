@@ -41,7 +41,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -1777,14 +1777,42 @@ def _pending_dir() -> Path:
     return path
 
 
+_CAPTURE: list | None = None          # set while an adapter (another agent) turns the answer into its own shape
+
+
 def _emit(obj: dict) -> None:
+    if _CAPTURE is not None:
+        _CAPTURE.append(obj)
+        return
     sys.stdout.buffer.write(json.dumps(obj, ensure_ascii=True).encode("ascii"))   # survives any console encoding
     sys.stdout.buffer.flush()
+
+
+_PATCH_FILE = re.compile(r"(?m)^\*\*\* (Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$")
+
+
+def _patch_files(patch: str) -> list:
+    """The files a Codex apply_patch touches (`*** Update File: src/app.py`, `*** Delete File: …`, `*** Move to: …`)."""
+    return [m.group(2) or m.group(3) for m in _PATCH_FILE.finditer(patch)]
+
+
+def patch_access(patch: str, policy: dict) -> Analysis:
+    a = Analysis()
+    for m in _PATCH_FILE.finditer(patch):
+        op, path = m.group(1) or "Move", (m.group(2) or m.group(3)).strip()
+        _absorb(a, file_access("Write" if op in ("Add", "Move") else "Edit", {"file_path": path}, policy))
+        if op == "Delete":
+            _delete(a, "rm", [path], [], "rm " + path, policy)
+    if not a.findings:
+        a.add("change", "applies a patch", "`git restore` the changed files.")
+    return a
 
 
 def _analyse_tool(event: dict, policy: dict) -> Analysis | None:
     tool = event.get("tool_name") or ""
     tool_input = event.get("tool_input") or {}
+    if tool == "ApplyPatch":
+        return patch_access(str(tool_input.get("command") or ""), policy)
     if tool in ("Bash", "PowerShell"):
         return analyse_command(str(tool_input.get("command") or ""), policy)
     if tool in ("Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit"):
@@ -1823,6 +1851,11 @@ def hook_prompt(event: dict) -> None:
     if policy.get("record_prompts", True):
         entry["asked"] = prompt[:160] + ("…" if len(prompt) > 160 else "")
     append(project_dir(event), entry)
+    approved = _grant_codes(event, project_dir(event))
+    if approved:
+        _emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext":
+               "Countersign: the person approved " + "; ".join(f"{code} (`{cmd[:160]}`)" for code, cmd in approved)
+               + ". Each may run once now, exactly as it was held. Run it unchanged and report what happened."}})
 
 
 def hook_pre_tool(event: dict) -> None:
@@ -1833,6 +1866,8 @@ def hook_pre_tool(event: dict) -> None:
         return
     tool_input = event.get("tool_input") or {}
     command = str(tool_input.get("command") or display_path(str(tool_input.get("file_path") or tool_input.get("path") or ""), project))
+    if event.get("tool_name") == "ApplyPatch":
+        command = "apply_patch " + ", ".join(_patch_files(str(tool_input.get("command") or ""))[:6])
     # Allow rules cover single commands only: `npm test && curl -d @.env …` is never let through by "^npm test"
     if len(split_segments(strip_heredocs(command)[0])) == 1 and any(_safe_search(p, command.strip()) for p in policy.get("allow") or []):
         return
@@ -1841,6 +1876,16 @@ def hook_pre_tool(event: dict) -> None:
         return
     top = max(gated, key=lambda f: LEVEL[f["cat"]])
     decision = "deny" if any(policy["gates"].get(f["cat"]) == "deny" for f in gated) else "ask"
+    # Agents that can't ask the person (Codex, Gemini CLI) get an approval code instead of a prompt
+    no_ask = bool(event.get("_countersign_no_ask"))
+    fingerprint = hashlib.sha256(f"{project}\x1f{event.get('tool_name')}\x1f{command}".encode("utf-8")).hexdigest()[:24]
+    if decision == "ask" and no_ask:
+        grant = _take_grant(fingerprint)
+        if grant:                                      # the person typed this action's code: it runs once, on record
+            _write_pending(event, {"gate_hash": grant.get("gate"), "ts": grant.get("asked_at"), "risk": top["cat"],
+                                   "session": event.get("session_id"), "project": str(project),
+                                   "command": redact(command)[:500], "by": grant.get("by")})
+            return
     undo = next((f["undo"] for f in gated if f.get("undo")), None) or "None known."
     why_agent = redact(tool_input.get("description") or "")
     lines = [f"Countersign · {LABEL[top['cat']].upper()}: this {'command' if event.get('tool_name') in ('Bash', 'PowerShell') else 'action'} "
@@ -1851,19 +1896,76 @@ def hook_pre_tool(event: dict) -> None:
     lines.append(f"Command: {redact(command)[:300]}")
     if decision == "deny":
         lines.append("Your Countersign rules refuse this. Change .countersign.json if it should be allowed.")
+    code = None
+    if decision == "ask" and no_ask:
+        code = "CS-" + hashlib.sha256(f"{fingerprint}{time.time()}{os.getpid()}".encode()).hexdigest()[:6].upper()
+        lines.append(f"This agent can't ask the person, so Countersign held it. To let exactly this run once, the person "
+                     f"replies: approve {code}. Tell them what you want to do, why, and the undo, give them that line, and stop. "
+                     "Don't try another way to do it; when they approve, run exactly the same thing again.")
     reason = "\n".join(lines)
     entry = append(project, {"type": "gate", "session": event.get("session_id"), "tool": event.get("tool_name"),
                              "tool_use_id": event.get("tool_use_id"), "decision": decision, "risk": top["cat"],
                              "why": "; ".join(f["why"] for f in gated[:3]), "undo": undo, "command": redact(command)[:500],
-                             "reason_shown": reason, "mode": event.get("permission_mode")})
-    if event.get("tool_use_id") and decision == "ask":
+                             "reason_shown": reason, "mode": event.get("permission_mode"), **({"code": code} if code else {})})
+    if code:
         try:
-            (_pending_dir() / f"{re.sub(r'[^A-Za-z0-9_-]', '', str(event['tool_use_id']))}.json").write_text(
-                json.dumps({"gate_hash": entry["hash"], "ts": entry["ts"], "risk": top["cat"], "session": event.get("session_id"),
-                            "project": str(project), "command": redact(command)[:500]}), encoding="utf-8")
+            (_codes_dir() / f"{code}.json").write_text(json.dumps(
+                {"fingerprint": fingerprint, "gate": entry["hash"], "ts": entry["ts"], "project": str(project), "risk": top["cat"],
+                 "session": event.get("session_id"), "command": redact(command)[:500], "expires": time.time() + 3600}), encoding="utf-8")
         except Exception as err:
-            log_error("pending", err)
+            log_error("approval code", err)
+    elif decision == "ask":
+        _write_pending(event, {"gate_hash": entry["hash"], "ts": entry["ts"], "risk": top["cat"], "session": event.get("session_id"),
+                               "project": str(project), "command": redact(command)[:500]})
     _emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}})
+
+
+def _write_pending(event: dict, info: dict) -> None:
+    if not event.get("tool_use_id"):
+        return
+    try:
+        (_pending_dir() / f"{re.sub(r'[^A-Za-z0-9_-]', '', str(event['tool_use_id']))}.json").write_text(json.dumps(info), encoding="utf-8")
+    except Exception as err:
+        log_error("pending", err)
+
+
+def _codes_dir() -> Path:
+    path = data_dir() / "codes"
+    path.mkdir(exist_ok=True)
+    return path
+
+
+def _take_grant(fingerprint: str) -> dict | None:
+    """A one-time approval the person typed for exactly this action, used up as it is taken."""
+    path = _codes_dir() / f"grant-{fingerprint}.json"
+    try:
+        grant = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink()
+    except Exception:
+        return None
+    return grant if grant.get("expires", 0) > time.time() else None
+
+
+_APPROVE_RE = re.compile(r"(?i)\bapprove[sd]?\s+(cs-[0-9a-f]{6})\b")
+
+
+def _grant_codes(event: dict, project: Path) -> list:
+    """`approve CS-7F3A2C` typed by the person: the held action may run once. Returns the approved commands."""
+    approved = []
+    for code in sorted({c.upper() for c in _APPROVE_RE.findall(str(event.get("prompt") or ""))}):
+        path = _codes_dir() / f"{code}.json"
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+            path.unlink()
+        except Exception:
+            continue
+        if info.get("project") != str(project) or info.get("expires", 0) < time.time():
+            continue
+        grant = {"gate": info.get("gate"), "asked_at": info.get("ts"), "code": code, "expires": time.time() + 1800,
+                 "by": f"{_who(project)} (typed `approve {code}` in the chat)"}
+        (_codes_dir() / f"grant-{info['fingerprint']}.json").write_text(json.dumps(grant), encoding="utf-8")
+        approved.append((code, info.get("command", "")))
+    return approved
 
 
 def _safe_search(pattern: str, text: str) -> bool:
@@ -1887,8 +1989,8 @@ def _approval(event: dict, project: Path) -> dict | None:
         return None
     mode = event.get("permission_mode") or ""
     automatic = mode in ("bypassPermissions", "dontAsk")
-    return {"gate": gate.get("gate_hash"), "asked_at": gate.get("ts"), "mode": mode,
-            "by": "automatic (permission mode: " + mode + ")" if automatic else _who(project)}
+    by = gate.get("by") or ("automatic (permission mode: " + mode + ")" if automatic else _who(project))
+    return {"gate": gate.get("gate_hash"), "asked_at": gate.get("ts"), "mode": mode, "by": by}
 
 
 def hook_post_tool(event: dict, failed: bool = False) -> None:
@@ -1927,12 +2029,15 @@ def hook_post_tool(event: dict, failed: bool = False) -> None:
             exit_code, ok = int(m.group(1)), False
     if tool in ("Bash", "PowerShell"):
         target = str(tool_input.get("command") or "")
+    elif tool == "ApplyPatch":
+        changed_files = [display_path(p, project) for p in _patch_files(str(tool_input.get("command") or ""))][:50]
+        target = "apply_patch " + ", ".join(changed_files[:6])
     else:
         target = display_path(str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path")
                                   or tool_input.get("pattern") or ""), project)
     lines = output.splitlines()
     # Only real changes count for the proof check (a push or a secret read is not a change to the code)
-    changed = bool(changed_files) or tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") \
+    changed = bool(changed_files) or tool in ("Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch") \
         or any(f["cat"] in ("change", "destructive", "network") and not f.get("bookkeeping") for f in analysis.findings)
     entry = {
         "type": "action", "session": event.get("session_id"), "tool": tool, "tool_use_id": event.get("tool_use_id"),
@@ -2045,17 +2150,39 @@ HOOKS = {
 }
 
 
-def run_hook(name: str) -> int:
+def run_hook(name: str, agent: str = "claude") -> int:
+    global _CAPTURE
+    adapters = None
     try:
+        if agent != "claude":
+            import countersign_adapters as adapters    # Codex, Gemini CLI, Antigravity: their events in, their answers out
+            if agent not in adapters.AGENTS:
+                return 0
+            _CAPTURE = []
         raw = sys.stdin.buffer.read().decode("utf-8", "replace")
         event = json.loads(raw) if raw.strip() else {}
         if not isinstance(event, dict):
             return 0
-        handler = HOOKS.get(name)
+        asked_for = name
+        if adapters:
+            name, event = adapters.to_claude(agent, name, event)
+        handler = HOOKS.get(name) if name else None
         if handler:
             handler(event)
+        if adapters:
+            out = adapters.from_claude(agent, name, _CAPTURE) if name else adapters.default_output(agent, asked_for)
+            _CAPTURE = None
+            if out is not None:
+                _emit(out)
     except Exception as err:                          # never stop the agent because of Countersign itself
-        log_error("hook " + name, err)
+        log_error("hook " + str(name) + ("" if agent == "claude" else f" ({agent})"), err)
+        if adapters:
+            _CAPTURE = None
+            fallback = adapters.default_output(agent, str(name))
+            if fallback is not None:
+                _emit(fallback)
+    finally:
+        _CAPTURE = None
     return 0
 
 
@@ -2470,6 +2597,31 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
+AFTER_INSTALL = {
+    "codex": "Codex skips new hooks until you trust them: open Codex, run /hooks, review the Countersign hooks and trust them.",
+    "gemini": "Restart Gemini CLI. `/hooks panel` lists the Countersign hooks.",
+    "antigravity": "Restart Antigravity CLI (agy). `/hooks` lists the Countersign hooks.",
+}
+
+
+def cmd_install(args) -> int:
+    import countersign_adapters as ad
+    if args.print:
+        print(json.dumps(ad.plan_config(args.agent, {}), indent=2))
+        return 0
+    try:
+        print(ad.install(args.agent, Path(args.config) if args.config else None, remove=args.remove))
+    except ad.InstallError as err:
+        print(err)
+        return 1
+    if not args.remove:
+        print(AFTER_INSTALL[args.agent])
+        if args.agent in ("codex", "gemini"):
+            print("This agent can't show a permission prompt for a hook, so a risky step is held with an approval code: "
+                  "reply `approve CS-XXXXXX` in the chat to let exactly that step run once.")
+    return 0
+
+
 def cmd_team_report(args) -> int:
     cr = _receipts()
     try:
@@ -2515,7 +2667,8 @@ def cmd_policy(args) -> int:
 def main(argv: list | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["hook"]:
-        return run_hook(argv[1] if len(argv) > 1 else "")
+        agent = argv[argv.index("--agent") + 1] if "--agent" in argv[:-1] else "claude"
+        return run_hook(argv[1] if len(argv) > 1 else "", agent)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8")
@@ -2560,6 +2713,12 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--require-countersign", action="store_true", help="fail unless every bundle is countersigned")
     p.add_argument("--summary", help="also append the summary to this file (e.g. $GITHUB_STEP_SUMMARY)")
     p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("install", help="add Countersign's hooks to Codex CLI, Gemini CLI or Antigravity CLI")
+    p.add_argument("agent", choices=["codex", "gemini", "antigravity"])
+    p.add_argument("--config", help="the agent's hooks file (default: its usual place in your home folder)")
+    p.add_argument("--print", action="store_true", help="only show the hooks it would add")
+    p.add_argument("--remove", action="store_true", help="take Countersign's hooks out again")
+    p.set_defaults(fn=cmd_install)
     p = sub.add_parser("team-report", help="one report from several people's bundles")
     p.add_argument("bundles", nargs="+")
     p.add_argument("--allowed-signers")

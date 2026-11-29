@@ -210,15 +210,41 @@ Countersign helps you meet these obligations; it does not make you compliant on 
 
 ## Other agents
 
-Codex, Cursor, Gemini CLI and Copilot read `AGENTS.md`. Paste [docs/AGENTS.md](docs/AGENTS.md) into yours
-to get the same habits (receipts, asking before risky steps, no claim without proof). There's no ledger or
-pause without hooks.
+The same engine (the risks, the record, the secret guard, the proof check) runs inside OpenAI Codex CLI, Gemini
+CLI and Google Antigravity CLI through their own hook systems. Clone this repository, then:
+
+```
+python bin/countersign.py install codex          # adds hooks to ~/.codex/hooks.json
+python bin/countersign.py install gemini         # adds hooks to ~/.gemini/settings.json
+python bin/countersign.py install antigravity    # adds hooks to ~/.gemini/config/hooks.json
+```
+
+The installer keeps your own hooks, backs the file up first, and `--remove` takes Countersign out again
+(`--print` shows what it would add). Codex runs new hooks only after you trust them: open Codex and run `/hooks`.
+
+| | Codex CLI | Gemini CLI | Antigravity CLI |
+|---|---|---|---|
+| Record, secret guard, proof check | yes | yes | yes, except the proof check (Antigravity doesn't pass the agent's last message to hooks) |
+| Risky steps | held with an approval code | held with an approval code | paused with Antigravity's own prompt |
+| Receipts after each command | yes | yes | the command is recorded, not its output (Antigravity doesn't pass it) |
+
+**Approval codes.** Codex and Gemini CLI can't show a permission prompt for a hook, so a risky step is held
+and the agent is told to explain it and give you a line like `approve CS-7F3A2C`. When you type it, exactly
+that step can run once, and the record says you approved it. The agent can't type it for you, a code works
+only in its own project, and it expires after an hour.
+
+The adapters follow each agent's published hook documentation (checked November 2026) and are tested against
+those documented events; they haven't yet been run inside every agent, so reports from real use are welcome.
+Gemini CLI stopped serving most accounts in June 2026; Antigravity CLI is its successor.
+
+Cursor, Copilot and other agents read `AGENTS.md`: paste [docs/AGENTS.md](docs/AGENTS.md) into yours for the
+same habits (receipts, asking before risky steps, no claim without proof), without the record or the pauses.
 
 ## Where it's going
 
 The open format, countersignatures, commit trailers, the pull-request check, the team report and the benchmark
-are in 0.2. Next: the same guard for Codex, Gemini CLI, Cursor and Copilot, away mode, and the browser
-extension. See [VISION.md](VISION.md).
+are in 0.2; the Codex, Gemini CLI and Antigravity adapters in 0.3. Next: Cursor and Copilot, away mode, and the
+browser extension. See [VISION.md](VISION.md).
 
 ## Development
 
