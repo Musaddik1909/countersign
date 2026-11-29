@@ -1,0 +1,4 @@
+# The hooks run under sh on every system, so every text file keeps Unix line endings,
+# even when Windows' Git is set to convert them (core.autocrlf=true).
+* text=auto eol=lf
+*.png binary

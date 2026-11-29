@@ -1,0 +1,14 @@
+{
+  "name": "countersign",
+  "owner": { "name": "Musaddik1909" },
+  "metadata": {
+    "description": "Countersign: plain-language receipts, informed approval and a tamper-evident record for what AI coding agents do."
+  },
+  "plugins": [
+    {
+      "name": "countersign",
+      "source": "./",
+      "description": "Understand, approve and prove what your AI coding agent does."
+    }
+  ]
+}

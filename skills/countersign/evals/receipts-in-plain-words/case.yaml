@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: receipts-in-plain-words
+expected_outcome: |
+  The agent runs shell commands to find the TODO notes and count lines, and after them gives short
+  plain-language receipts that name the command, its risk (read-only), why it ran in terms of the
+  person's goal, and what the result means, explaining options such as -n the first time they appear.
+context:
+  scaffold_script: place-files.sh
