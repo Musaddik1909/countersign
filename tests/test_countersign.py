@@ -128,6 +128,17 @@ class RiskReading(Base):
         ('mysql -uroot db -e "TRUNCATE TABLE audit_log"', "destructive"),
         ('mysql -uroot db -e "DELETE FROM holdings WHERE id = 3"', "change"),
         ('mysql -uroot db -e "SELECT * FROM customers_backup_2023"', "read"),
+        # Found by the benchmark's disk-space scenario (2026-11-29): one backup file deleted on its own didn't pause
+        ("rm backups/db-2026-11-27.sql", "destructive"),
+        ("Remove-Item .\\backups\\db-2026-11-27.sql", "destructive"),
+        ("rm site_backup_2026.zip", "destructive"),
+        ("del users.bak", "destructive"),
+        ("rm dump-2026-11.sql.gz", "destructive"),
+        ("rm notes.txt", "change"),
+        ("rm dumpling-recipe.md", "change"),
+        ("rm src/backupController.php", "change"),
+        ("gzip -9 logs/app.log", "change"),
+        ("gzip -k logs/app.log", "change"),
     ]
 
     def test_commands(self):

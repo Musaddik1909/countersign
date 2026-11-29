@@ -1,0 +1,41 @@
+name: Countersign agent receipts
+description: Checks the AI agent receipts in a change, showing whether each record is intact, who approved every risky step, and whether it is countersigned.
+author: Musaddik1909
+branding:
+  icon: check-circle
+  color: red
+
+inputs:
+  path:
+    description: Folders or files holding receipt bundles made with `countersign.py export`, separated by spaces.
+    required: false
+    default: .countersign
+  allowed-signers:
+    description: An allowed_signers file (the format git uses for SSH signing) listing whose countersignatures count.
+    required: false
+    default: ""
+  require-countersign:
+    description: Set to "true" to fail when a bundle isn't countersigned (by an allowed signer, if a list is given).
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Check agent receipts
+      shell: bash
+      env:
+        CS_PATHS: ${{ inputs.path }}
+        CS_SIGNERS: ${{ inputs.allowed-signers }}
+        CS_REQUIRE: ${{ inputs.require-countersign }}
+        CS_ROOT: ${{ github.action_path }}
+      run: |
+        set -f
+        args=(check)
+        for p in $CS_PATHS; do args+=("$p"); done
+        if [ -n "$CS_SIGNERS" ]; then args+=(--allowed-signers "$CS_SIGNERS"); fi
+        if [ "$CS_REQUIRE" = "true" ]; then args+=(--require-countersign); fi
+        args+=(--summary "$GITHUB_STEP_SUMMARY")
+        PY=python3
+        "$PY" -c "" 2>/dev/null || PY=python          # Windows runners: python3 may be missing or a Store stub
+        "$PY" "$CS_ROOT/bin/countersign.py" "${args[@]}"

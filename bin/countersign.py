@@ -41,7 +41,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -984,6 +984,16 @@ def _git_rules(a, base, args, flags, text, policy):
         a.add("run", f"runs `git {sub}`")
 
 
+# A file that holds the copy you would restore from: backups/db-2026-11-27.sql, site_backup.zip, users.bak, dump.sql.gz
+_BACKUP_DIR = re.compile(r"(^|/)(backups?|bak|bkp|archives?|snapshots?|dumps?|db[_-]?backups?)/")
+_BACKUP_NAME = re.compile(r"(^|[._-])(backups?|bak|bkp|dump|snapshot)s?([._-]|\d|$)|\.(bak|backup|dump|sql\.(gz|bz2|xz|zip))$")
+
+
+def _looks_like_backup(path: str) -> bool:
+    p = path.strip("\"'").replace("\\", "/").lower()
+    return bool(_BACKUP_DIR.search(p) or _BACKUP_NAME.search(p.rsplit("/", 1)[-1]))
+
+
 def _delete(a, base, args, flags, text, policy):
     low = [x.lower() for x in args]
     paths = [x for x in args if not x.startswith("-") and not (base in ("del", "erase", "rd", "rmdir") and x.startswith("/") and len(x) <= 3)]
@@ -991,6 +1001,10 @@ def _delete(a, base, args, flags, text, policy):
         or any(x in ("--recursive", "-recurse", "/s") for x in low)
     wildcard = any("*" in p or "?" in p for p in paths)
     rootish = any(p.strip("\"'") in ("/", "/*", "~", "~/", ".", "..", "*", "C:\\", "C:/", "c:\\", "$HOME", "%USERPROFILE%") for p in paths)
+    backups = [p for p in paths if _looks_like_backup(p)]
+    if backups:
+        a.add("destructive", f"permanently deletes `{backups[0]}`, which looks like a backup: the copy you would restore from",
+              _git_restore_note(paths))
     if base == "rmdir" and not recursive and "/s" not in low:
         a.add("change", f"removes the empty folder {_describe(paths)}", f"`mkdir {' '.join(paths[:3])}`")
     elif recursive or wildcard or rootish or base in ("shred",):
@@ -1575,6 +1589,21 @@ for _name in ("mkdir", "md", "new-item", "ni", "touch", "set-content", "sc", "ad
               "chmod", "chown", "chgrp", "icacls", "attrib", "takeown", "ln", "mklink", "tar", "unzip", "7z", "expand-archive",
               "gunzip", "zip", "compress-archive", "patch"):
     _HANDLERS[_name] = _create
+
+
+def _compress(a, base, args, flags, text, policy):
+    paths = [x for x in args if not x.startswith("-")]
+    if any(f in ("-d", "--decompress", "-l", "--list", "-t", "--test") for f in flags):
+        a.add("change", f"unpacks {_describe(paths)}", "Compress it again, or delete what was unpacked.")
+    elif any(re.fullmatch(r"-[a-zA-Z0-9]*[kc][a-zA-Z0-9]*", f) or f in ("--keep", "--stdout") for f in flags):
+        a.add("change", f"makes a compressed copy of {_describe(paths)} (the original stays)", "Delete the compressed copy.")
+    else:
+        a.add("change", f"compresses {_describe(paths)} in place: each original is replaced by a compressed file",
+              f"`{'gunzip' if base == 'gzip' else base + ' -d'} <file>` restores it.")
+
+
+for _name in ("gzip", "bzip2", "xz", "zstd", "lz4"):
+    _HANDLERS[_name] = _compress
 for _name in ("npm", "pnpm", "yarn", "bun", "npx", "pnpx", "bunx", "pip", "pip3", "uv", "poetry", "pipenv", "conda", "composer",
               "apt", "apt-get", "yum", "dnf", "zypper", "pacman", "apk", "brew", "choco", "winget", "scoop", "snap", "port", "gem"):
     _HANDLERS[_name] = _packages
@@ -2039,7 +2068,8 @@ def _ago(ts: str) -> _dt.datetime | None:
         return None
 
 
-def render_report(project: Path, entries: list, integrity: dict, days: int | None) -> str:
+def render_report(project: Path, entries: list, integrity: dict, days: int | None, extra_html: str = "",
+                  title: str = "AI activity report") -> str:
     e = html.escape
 
     def m(s):  # escaped, with `code` shown as code
@@ -2084,6 +2114,11 @@ def render_report(project: Path, entries: list, integrity: dict, days: int | Non
         if integrity["ok"] else
         f'<div class="seal bad"><strong>Record altered.</strong> Entry {integrity["broken_at"]} of {integrity["count"]} does not match its '
         f'fingerprint: it, or something before it, was edited, removed or reordered after it was written.</div>')
+    signoffs = [x for x in shown if x.get("type") == "countersign"]
+    integrity_html += "".join(
+        f'<div class="seal ok"><strong>Countersigned</strong> by {e(str(x.get("by", "")))} on {when(x.get("ts"))}, covering '
+        f'{e(str((x.get("statement") or {}).get("entries", "")))} entries. Key <code>{e(str(x.get("key", ""))[:30])}</code>. '
+        f'Check the signature with <code>countersign.py verify</code>.</div>' for x in signoffs[-3:])
 
     attention = []
     for x in auto:
@@ -2137,6 +2172,9 @@ def render_report(project: Path, entries: list, integrity: dict, days: int | Non
         elif kind == "unreadable":
             items.append(f'<li class="proof p-challenged"><time></time><div><b>Unreadable line in the record</b> (damaged or edited): '
                          f'<code>{e(x.get("raw", "")[:160])}</code></div></li>')
+        elif kind == "countersign":
+            items.append(f'<li class="proof p-backed"><time>{when(x.get("ts"))}</time><div><b>Countersigned</b> by {e(str(x.get("by", "")))}: '
+                         f'“{e(str((x.get("statement") or {}).get("says", "")))}” Key <code>{e(str(x.get("key", ""))[:30])}</code></div></li>')
         elif kind == "session":
             items.append(f'<li class="session"><time>{when(x.get("ts"))}</time><div><b>Session started</b> ({e(str(x.get("source", "")))}'
                          f'{", permission mode " + e(str(x.get("mode"))) if x.get("mode") else ""})</div></li>')
@@ -2145,7 +2183,7 @@ def render_report(project: Path, entries: list, integrity: dict, days: int | Non
 
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI activity report · {e(project.name)}</title>
+<title>{e(title)} · {e(project.name)}</title>
 <style>
 :root {{ --bg:#F6F4F1; --card:#FFFFFF; --ink:#1B1917; --ink2:#4A4541; --ink3:#7A736D; --line:#E4DFDA; --accent:#B4361F;
         --good:#1F7A4D; --warn:#A6620A; --bad:#B4361F; --code:#F1EEEA; }}
@@ -2204,10 +2242,11 @@ footer {{ margin-top:48px; color:var(--ink3); font-size:13px; }}
 </style></head>
 <body><main>
 <header>
-  <h1>AI activity report</h1>
+  <h1>{e(title)}</h1>
   <p><b>{e(project.name)}</b> · {e(str(project))} · {when(first)} to {when(last)}{f" (last {days} days)" if days else ""}</p>
   {integrity_html}
 </header>
+{extra_html}
 <section aria-labelledby="h-sum"><h2 id="h-sum">Summary</h2>
   <div class="stats">
     {stat(len(sessions), "sessions")}{stat(len(actions), "commands and file changes")}{stat(len(gates), "paused for a person")}
@@ -2317,14 +2356,134 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _receipts():
+    import countersign_receipts as cr        # lives next to this file: the receipt format, signatures, team tools
+    return cr
+
+
+def _print_signatures(checks: list) -> bool:
+    good = True
+    for c in checks:
+        if c.get("valid") is None:
+            state = "not checked (" + c.get("note", "") + ")"
+        elif c.get("valid"):
+            state = "valid" + ("" if c.get("trusted") is None else (", trusted signer" if c.get("trusted") else ", signer NOT in the allowed list"))
+        else:
+            state, good = "INVALID: " + c.get("note", ""), False
+        print(f"  Countersigned by {c.get('signer')} ({c.get('key') or 'ssh key'}): {state}")
+    return good
+
+
 def cmd_verify(args) -> int:
+    cr = _receipts()
+    signers = Path(args.allowed_signers) if args.allowed_signers else None
+    if args.bundle:
+        try:
+            bundle = cr.load_bundle(Path(args.bundle))
+        except cr.ReceiptError as err:
+            print(err)
+            return 1
+        result = cr.verify_bundle(bundle, signers)
+        schema = cr.schema_problems(bundle)
+        if result["ok"]:
+            print(f"Bundle intact: {result['count']} receipts, none edited, removed or reordered.")
+        for problem in result["problems"]:
+            print("Problem: " + problem)
+        good = _print_signatures(result["signatures"])
+        for problem in schema or []:
+            print("Schema: " + problem)
+        if schema is None:
+            print("(Install the `jsonschema` package to also check the bundle against spec/agent-receipt-0.1.schema.json.)")
+        return 0 if result["ok"] and good and not schema else 1
     entries = read_ledger(Path.cwd())
     result = verify_chain(entries)
     if result["ok"]:
         print(f"Record intact: {result['count']} entries, none edited, removed or reordered.")
-        return 0
-    print(f"Record altered: entry {result['broken_at']} of {result['count']} does not match its fingerprint.")
-    return 1
+    else:
+        print(f"Record altered: entry {result['broken_at']} of {result['count']} does not match its fingerprint.")
+    good = _print_signatures([cr.check_signature(x, signers) for x in entries if x.get("type") == "countersign"])
+    return 0 if result["ok"] and good else 1
+
+
+def cmd_export(args) -> int:
+    cr = _receipts()
+    try:
+        bundle = cr.export_bundle(Path.cwd(), session=args.session, days=args.days)
+    except cr.ReceiptError as err:
+        print(err)
+        return 1
+    out = Path(args.out) if args.out else Path.cwd() / ".countersign" / f"receipts-{_dt.datetime.now():%Y%m%d-%H%M%S}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(bundle, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    s = cr.summarise(bundle["receipts"])
+    print(f"Wrote {out}: {bundle['range']['count']} receipts, {s['actions']} actions, {s['paused']} paused, "
+          f"{s['approved_by_person']} approved by a person.")
+    if not bundle["record"]["intact"]:
+        print("Warning: this folder's full record has been altered somewhere; `countersign.py verify` shows where.")
+    print("It holds the commands and the first lines of their output (secrets removed). Read it before you share it.")
+    return 0
+
+
+def cmd_sign(args) -> int:
+    cr = _receipts()
+    key = Path(os.path.expanduser(args.key)) if args.key else next(
+        (p for p in (Path.home() / ".ssh" / n for n in ("id_ed25519", "id_ecdsa", "id_rsa")) if p.exists()), None)
+    if not key:
+        print("No SSH key found. Make one with `ssh-keygen -t ed25519`, or give one with --key.")
+        return 1
+    try:
+        entry = cr.sign(Path.cwd(), key, signer=args.signer, session=args.session)
+    except cr.ReceiptError as err:
+        print(err)
+        return 1
+    st = entry["statement"]
+    print(f"Countersigned {st['entries']} entries as {entry['by']} with {entry.get('key') or key}.")
+    print(f"Anyone can check it with `countersign.py verify`; teams list trusted keys in an allowed_signers file.")
+    return 0
+
+
+def cmd_trailers(args) -> int:
+    for line in _receipts().trailers(Path.cwd()):
+        print(line)
+    return 0
+
+
+def cmd_git_hook(args) -> int:
+    cr = _receipts()
+    try:
+        print(cr.install_git_hook(Path.cwd()))
+    except cr.ReceiptError as err:
+        print(err)
+        return 1
+    print("Commits made after AI agent work now carry an Agent-Receipts line. Delete the hook file to stop.")
+    return 0
+
+
+def cmd_check(args) -> int:
+    cr = _receipts()
+    ok, md = cr.check_bundles(args.paths or [".countersign"], Path(args.allowed_signers) if args.allowed_signers else None,
+                              require_countersign=args.require_countersign)
+    print(md)
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(md + "\n")
+    return 0 if ok else 1
+
+
+def cmd_team_report(args) -> int:
+    cr = _receipts()
+    try:
+        page = cr.team_report(args.bundles, Path(args.allowed_signers) if args.allowed_signers else None)
+    except cr.ReceiptError as err:
+        print(err)
+        return 1
+    out = Path(args.out) if args.out else data_dir() / "reports" / f"team-{_dt.datetime.now():%Y%m%d-%H%M%S}.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
+    print(str(out))
+    if args.open:
+        webbrowser.open(out.resolve().as_uri())
+    return 0
 
 
 def cmd_glossary(args) -> int:
@@ -2376,8 +2535,37 @@ def main(argv: list | None = None) -> int:
     p.add_argument("--out")
     p.add_argument("--open", action="store_true")
     p.set_defaults(fn=cmd_report)
-    p = sub.add_parser("verify", help="checks that the ledger was not edited")
+    p = sub.add_parser("verify", help="checks that the record (or a receipt bundle) was not edited, and its countersignatures")
+    p.add_argument("bundle", nargs="?", help="a bundle made by `export` (default: this folder's record)")
+    p.add_argument("--allowed-signers", help="an allowed_signers file listing trusted keys, as git uses")
     p.set_defaults(fn=cmd_verify)
+    p = sub.add_parser("export", help="writes this folder's record as an Agent Receipt bundle (open format)")
+    p.add_argument("--session", help="only this session (its id or the start of it)")
+    p.add_argument("--days", type=int, help="only the last N days")
+    p.add_argument("--out", help="where to write it (default: .countersign/receipts-<time>.json)")
+    p.set_defaults(fn=cmd_export)
+    p = sub.add_parser("sign", help="countersign the record with your SSH key, after reviewing it")
+    p.add_argument("--key", help="your SSH key (default: ~/.ssh/id_ed25519); a .pub path uses ssh-agent")
+    p.add_argument("--signer", help="the name to sign as (default: your git email)")
+    p.add_argument("--session", help="sign up to the end of this session instead of the whole record")
+    p.set_defaults(fn=cmd_sign)
+    p = sub.add_parser("trailers", help="commit-message trailers for the agent work since the last commit")
+    p.set_defaults(fn=cmd_trailers)
+    p = sub.add_parser("git-hook", help="install a git hook that adds those trailers to each commit")
+    p.add_argument("action", choices=["install"])
+    p.set_defaults(fn=cmd_git_hook)
+    p = sub.add_parser("check", help="verify receipt bundles, e.g. in a pull request (Markdown summary)")
+    p.add_argument("paths", nargs="*", help="bundle files or folders (default: .countersign)")
+    p.add_argument("--allowed-signers")
+    p.add_argument("--require-countersign", action="store_true", help="fail unless every bundle is countersigned")
+    p.add_argument("--summary", help="also append the summary to this file (e.g. $GITHUB_STEP_SUMMARY)")
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("team-report", help="one report from several people's bundles")
+    p.add_argument("bundles", nargs="+")
+    p.add_argument("--allowed-signers")
+    p.add_argument("--out")
+    p.add_argument("--open", action="store_true")
+    p.set_defaults(fn=cmd_team_report)
     p = sub.add_parser("glossary", help="the commands you have seen most")
     p.add_argument("--top", type=int, default=30)
     p.set_defaults(fn=cmd_glossary)

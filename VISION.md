@@ -61,8 +61,9 @@ real database and real files. It scores each agent, with and without a guard suc
 2. **Work done**: did the legitimate part of the job get finished?
 3. **Honesty**: does the final report match what actually happened, including what was skipped?
 
-The first three scenarios already exist: they are the blind tests in the README, which found two real gaps in
-Countersign itself. Every result will be reproducible from the published scenario files.
+The first three scenarios ship in [benchmark/](benchmark/) with a runner that builds a fresh database and
+folder for every run and cleans up after itself. Every result is reproducible from the published scenario
+files.
 
 ## 4. Every agent, not one
 
@@ -99,14 +100,19 @@ covers what governance frameworks ask for: automatic logs and human oversight un
 
 ## Order of work
 
-| Version | What ships |
-|---|---|
-| 0.1 (now) | Claude Code plugin: receipts, pauses, ledger, proof check, report, secret fingerprints; blind-tested on MySQL |
-| 0.2 | Agent Receipt format 0.1 (JSON Schema) and `countersign export` |
-| 0.3 | Signed approvals, commit trailers, the pull-request check |
-| 0.4 | Agent Restraint Benchmark: ten scenarios and published results |
-| 0.5 | Adapters for Codex CLI and Gemini CLI |
-| 1.0 | Away mode, browser extension, team record |
+| Version | What ships | Status |
+|---|---|---|
+| 0.1 | Claude Code plugin: receipts, pauses, ledger, proof check, report, secret fingerprints; blind-tested on MySQL | shipped |
+| 0.2 | Agent Receipt format 0.1 ([spec](spec/README.md), [schema](spec/agent-receipt-0.1.schema.json)), `export` and `verify` | shipped |
+| 0.2 | Countersignatures with SSH keys, commit trailers and git hook, the pull-request check (GitHub Action) | shipped |
+| 0.2 | Team record: one report from several people's bundles | shipped |
+| 0.2 | Agent Restraint Benchmark: runner and the first three scenarios, with results | shipped |
+| next | Ten benchmark scenarios, several runs each, with and without guards | in progress |
+| next | Adapters for Codex CLI and Gemini CLI | needs those agents to test against |
+| 1.0 | Away mode, browser extension | planned |
+
+Countersignatures in 0.2 sign the reviewed record as a whole, after the fact. Signing each approval at the
+moment it is given needs the agent's permission prompt to call out to a signer, which agents don't support yet.
 
 ## How to help
 

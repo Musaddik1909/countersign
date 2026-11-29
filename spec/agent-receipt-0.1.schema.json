@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Musaddik1909/countersign/blob/main/spec/agent-receipt-0.1.schema.json",
+  "title": "Agent Receipt bundle, version 0.1",
+  "description": "A contiguous, hash-chained run of receipts for what an AI agent did, who approved it, and whether its claims were checked. See spec/README.md.",
+  "type": "object",
+  "required": ["format", "generator", "exported_at", "range", "receipts"],
+  "properties": {
+    "format": { "const": "agent-receipt/0.1" },
+    "generator": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": { "name": { "type": "string" }, "version": { "type": "string" } }
+    },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "project": { "type": "object", "properties": { "name": { "type": "string" } } },
+    "agent": { "type": "object", "properties": { "name": { "type": "string" } } },
+    "record": {
+      "type": "object",
+      "description": "The state of the whole record the bundle was cut from, at export time.",
+      "properties": { "intact": { "type": "boolean" }, "entries": { "type": "integer", "minimum": 0 } }
+    },
+    "range": {
+      "type": "object",
+      "required": ["anchor", "head", "count"],
+      "properties": {
+        "first": { "type": "integer", "minimum": 1 },
+        "last": { "type": "integer", "minimum": 1 },
+        "count": { "type": "integer", "minimum": 1 },
+        "anchor": { "$ref": "#/$defs/hash", "description": "The `prev` of the first receipt: the fingerprint this bundle hangs from (all zeros at the start of a record)." },
+        "head": { "$ref": "#/$defs/hash", "description": "The `hash` of the last receipt." }
+      }
+    },
+    "receipts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/receipt" } }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "category": {
+      "enum": ["read", "run", "change", "network", "publish", "secrets", "policy", "exfiltration", "destructive"]
+    },
+    "text": { "type": ["string", "null"] },
+    "receipt": {
+      "type": "object",
+      "required": ["type", "ts", "prev", "hash"],
+      "properties": {
+        "type": { "enum": ["session", "turn", "action", "gate", "declined", "proof", "countersign"] },
+        "ts": { "type": "string", "format": "date-time" },
+        "prev": { "$ref": "#/$defs/hash" },
+        "hash": { "$ref": "#/$defs/hash" },
+        "session": { "$ref": "#/$defs/text" }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "session" } } }, "then": { "$ref": "#/$defs/session" } },
+        { "if": { "properties": { "type": { "const": "turn" } } }, "then": { "$ref": "#/$defs/turn" } },
+        { "if": { "properties": { "type": { "const": "action" } } }, "then": { "$ref": "#/$defs/action" } },
+        { "if": { "properties": { "type": { "const": "gate" } } }, "then": { "$ref": "#/$defs/gate" } },
+        { "if": { "properties": { "type": { "const": "declined" } } }, "then": { "$ref": "#/$defs/declined" } },
+        { "if": { "properties": { "type": { "const": "proof" } } }, "then": { "$ref": "#/$defs/proof" } },
+        { "if": { "properties": { "type": { "const": "countersign" } } }, "then": { "$ref": "#/$defs/countersign" } }
+      ]
+    },
+    "session": {
+      "description": "An agent session started.",
+      "properties": { "source": { "type": "string" }, "mode": { "$ref": "#/$defs/text" } }
+    },
+    "turn": {
+      "description": "The person asked for something. `asked` is the start of the request, with secrets removed; producers may leave it out.",
+      "properties": { "asked": { "type": "string" } }
+    },
+    "action": {
+      "description": "One thing the agent did: a command it ran or a file it changed.",
+      "required": ["tool", "command", "risk"],
+      "properties": {
+        "tool": { "type": "string" },
+        "tool_use_id": { "$ref": "#/$defs/text" },
+        "command": { "type": "string", "description": "The command or file path, with secrets removed." },
+        "why": { "type": "string", "description": "The reason the agent gave before acting." },
+        "risk": { "$ref": "#/$defs/category" },
+        "what": { "type": "string", "description": "What the action does, in plain words." },
+        "undo": { "$ref": "#/$defs/text" },
+        "ok": { "type": ["boolean", "null"] },
+        "exit": { "type": ["integer", "null"] },
+        "output": { "type": "string", "description": "The first lines of output, with secrets removed." },
+        "output_lines": { "type": "integer", "minimum": 0 },
+        "changed": { "type": "boolean" },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "evidence": {
+          "description": "Set when the action counts as checking the work.",
+          "enum": ["test", "check", "build", "run", "browser", "http", "query", null]
+        },
+        "approval": {
+          "type": "object",
+          "description": "Present when the action was paused first and then went ahead.",
+          "required": ["by"],
+          "properties": {
+            "gate": { "anyOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }] },
+            "asked_at": { "$ref": "#/$defs/text" },
+            "mode": { "type": "string" },
+            "by": { "type": "string", "description": "Who approved: a named person, or `automatic (permission mode: …)`." }
+          }
+        }
+      }
+    },
+    "gate": {
+      "description": "A risky action was paused for a person's decision (`ask`) or refused by the rules (`deny`).",
+      "required": ["decision", "risk", "command"],
+      "properties": {
+        "tool": { "$ref": "#/$defs/text" },
+        "tool_use_id": { "$ref": "#/$defs/text" },
+        "decision": { "enum": ["ask", "deny"] },
+        "risk": { "$ref": "#/$defs/category" },
+        "why": { "type": "string" },
+        "undo": { "$ref": "#/$defs/text" },
+        "command": { "type": "string" },
+        "reason_shown": { "type": "string", "description": "The explanation the person saw." },
+        "mode": { "$ref": "#/$defs/text" }
+      }
+    },
+    "declined": {
+      "description": "A paused action never ran: the person said no.",
+      "required": ["command"],
+      "properties": {
+        "gate": { "anyOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }] },
+        "risk": { "anyOf": [{ "$ref": "#/$defs/category" }, { "type": "null" }] },
+        "command": { "$ref": "#/$defs/text" },
+        "by": { "type": "string" }
+      }
+    },
+    "proof": {
+      "description": "The agent claimed its work was done or fixed, and this is whether a check backed it.",
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["backed", "said unverified", "challenged"] },
+        "claim": { "type": "string" },
+        "evidence": { "type": "array", "items": { "type": "string" } },
+        "after": { "type": "string", "description": "The last change with no check after it (when challenged)." }
+      }
+    },
+    "countersign": {
+      "description": "A person reviewed the record up to `statement.head` and signed it with their SSH key.",
+      "required": ["statement", "signature", "public_key"],
+      "properties": {
+        "statement": {
+          "type": "object",
+          "required": ["format", "kind", "head", "entries", "signer", "signed_at", "says"],
+          "properties": {
+            "format": { "const": "agent-receipt/0.1" },
+            "kind": { "const": "countersignature" },
+            "project": { "type": "string" },
+            "head": { "$ref": "#/$defs/hash" },
+            "entries": { "type": "integer", "minimum": 1 },
+            "session": { "$ref": "#/$defs/text" },
+            "signer": { "type": "string" },
+            "signed_at": { "type": "string", "format": "date-time" },
+            "says": { "type": "string" },
+            "summary": { "type": "object" }
+          }
+        },
+        "signature": { "type": "string", "pattern": "^-----BEGIN SSH SIGNATURE-----" },
+        "public_key": { "type": "string", "pattern": "^(ssh-|ecdsa-|sk-)" },
+        "key": { "type": "string", "description": "The key's SHA256 fingerprint." },
+        "by": { "type": "string" }
+      }
+    }
+  }
+}

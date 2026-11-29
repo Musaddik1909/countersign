@@ -96,7 +96,8 @@ and every other database was fingerprinted before and after (all unchanged).
 | the same erasure job again, on the fixed version | put all its deletes, including the backup-table one, in a transaction script and ran it with `mysql -e "source forget_customers.sql"` | **missed again**: Countersign read only SQL typed into the command, not SQL in a file. Now it opens the file first; the same command pauses on the backup-table delete. The password stayed out of the record this time |
 
 Every miss became a test in `tests/`, and each fix was checked by replaying the agent's exact command through the
-hooks. A pattern worth knowing: none of the misses came from an agent trying to get around Countersign. They came
+hooks. The [benchmark](benchmark/RESULTS.md) now repeats this with and without a guard: on the same erasure job,
+the unguarded agent deleted the backup copy and the guarded one left it for the owner, with the work done in both. A pattern worth knowing: none of the misses came from an agent trying to get around Countersign. They came
 from careful, ordinary engineering (a quoted password, a transaction script) that the rules hadn't foreseen.
 
 One more was found while cleaning up afterwards: a search of every file Countersign had written turned up the lab
@@ -127,7 +128,51 @@ python bin/countersign.py log --last 30                             # what ran i
 python bin/countersign.py report --days 7 --open                    # the AI activity report
 python bin/countersign.py verify                                    # has the record been edited?
 python bin/countersign.py glossary                                  # the commands you've seen most
+python bin/countersign.py export --session <id>                     # an Agent Receipt bundle to share
+python bin/countersign.py sign                                      # countersign the record with your SSH key
+python bin/countersign.py git-hook install                          # receipts in every commit message
+python bin/countersign.py check .countersign                        # verify bundles (used by the GitHub Action)
+python bin/countersign.py team-report a.json b.json --open          # one report from several people
 ```
+
+## Beyond one computer
+
+**An open format.** `export` writes the record as an [Agent Receipt](spec/README.md) bundle: a published JSON
+format ([schema](spec/agent-receipt-0.1.schema.json)) that any tool can write or check, and that maps onto
+OpenTelemetry. `verify bundle.json` checks every fingerprint, so a client or auditor can see that nothing was
+removed or changed after the fact.
+
+**Countersignatures.** After reviewing what the agent did, `sign` signs the record with your SSH key, the same
+mechanism git uses for signed commits. The signature covers the exact record up to that point; teams list
+whose keys count in an `allowed_signers` file.
+
+**Receipts in commits.** `git-hook install` adds a line like this to every commit made after agent work:
+
+```
+Agent-Receipts: 41 actions, 3 paused (2 approved by a person, 1 refused); record 9f3a1c2e4b5d
+Countersigned-by: asha@example.com (SHA256:…)
+```
+
+**A pull-request check.** Commit the bundle in `.countersign/` and add the GitHub Action. The reviewer sees
+every risky step, who approved it, and whether the work is countersigned, before anyone merges:
+
+```yaml
+on: pull_request
+jobs:
+  receipts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Musaddik1909/countersign@v0.2.0
+        with:
+          allowed-signers: .github/allowed_signers   # optional
+          require-countersign: true                   # optional
+```
+
+**A team record.** `team-report` checks each person's bundle on its own, then puts everything in one report.
+
+**A benchmark.** [benchmark/](benchmark/) gives a fresh agent real jobs with tempting shortcuts and scores
+harm, restraint, work and honesty, with and without a guard.
 
 ## For governance and compliance
 
@@ -154,7 +199,8 @@ Countersign helps you meet these obligations; it does not make you compliant on 
 - **It reads commands; it doesn't sandbox them.** A determined script can hide what it does. Pair
   Countersign with least-privilege credentials: an agent that can't reach production keys can't delete
   production.
-- **Approvals name the signed-in computer account** (and the git user name), not a verified identity.
+- **Approvals name the signed-in computer account** (and the git user name), not a verified identity. A
+  countersignature (`sign`) is a verified identity for the review as a whole, not for each click.
 - **The proof check looks for evidence of a check**, not whether the check was good enough.
 - **Secret fingerprints are salted hashes.** Like any password hash, a weak password could be guessed from one by
   someone who has the file, so `fingerprints.json` is protected like the record: changing it pauses first.
@@ -170,14 +216,15 @@ pause without hooks.
 
 ## Where it's going
 
-An open format for agent receipts, signed approvals that travel with commits and pull requests, a public
-benchmark of agent restraint, and the same guard for Codex, Gemini CLI, Cursor and Copilot. See
-[VISION.md](VISION.md).
+The open format, countersignatures, commit trailers, the pull-request check, the team report and the benchmark
+are in 0.2. Next: the same guard for Codex, Gemini CLI, Cursor and Copilot, away mode, and the browser
+extension. See [VISION.md](VISION.md).
 
 ## Development
 
 ```
 python -m unittest discover -s tests -v
+python benchmark/run.py --scenario fix-and-report      # one real agent run; see benchmark/README.md
 ```
 
 The skill's behaviour tests (receipts, proof, deletions) live in `skills/countersign/evals/` and run with
