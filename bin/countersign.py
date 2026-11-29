@@ -667,6 +667,8 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
     a.learn(base)
     for flag in (flags[:4] if base != "git" else []):     # git is taught by sub-command instead
         flag = flag.split("=", 1)[0]
+        if re.match(r"-[A-Za-z]", flag) and len(flag) > 2 and re.search(r"[^A-Za-z]", flag[2:]):
+            flag = flag[:2]          # a value glued to a short option (-p<password>, -P3306, -j8): keep the option, never the value
         if 1 < len(flag) <= 24 and not re.fullmatch(r"-\d+", flag):
             a.learn(f"{base} {flag}")
 
@@ -1704,6 +1706,8 @@ def learn(keys: list) -> list:
     gloss = _load_glossary()
     new = []
     for key in keys:
+        if redact(key) != key:        # never store anything the secret filter would change
+            continue
         if key not in gloss["seen"]:
             new.append(key)
             gloss["first"][key] = now_iso()

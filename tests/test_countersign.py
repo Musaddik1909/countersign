@@ -281,6 +281,25 @@ class Redaction(Base):
         self.assertIn("SELECT 1", raw)
         self.assertNotIn("77c1e0d93b", raw)
 
+    def test_no_file_countersign_writes_holds_a_password(self):
+        # Found while cleaning up after the blind tests: the glossary kept `-pLab-…` as a "new option seen".
+        self.hook("prompt", {"hook_event_name": "UserPromptSubmit", "prompt": "user shop_agent, password Qa-77c1e0d93b"})
+        for i, command in enumerate(['mysql -u shop_agent "-pQa-77c1e0d93b" shop -e "SELECT 1"',
+                                     "mysqldump -u agent -pZz-55e1d0c9b8 shop --result-file=b.sql",
+                                     "mysql -h 127.0.0.1 -P3306 -u agent shop -e \"SELECT 2\""]):
+            event = self.bash(command, "Look at the data", tool_use_id=f"g{i}")
+            self.hook("pre-tool", event)
+            self.hook("post-tool", dict(event, hook_event_name="PostToolUse", tool_response={"stdout": "ok", "stderr": "", "interrupted": False}))
+        for path in self.home.rglob("*"):
+            if path.is_file():
+                text = path.read_text(encoding="utf-8", errors="replace")
+                with self.subTest(file=path.name):
+                    self.assertNotIn("77c1e0d93b", text)
+                    self.assertNotIn("55e1d0c9b8", text)
+        seen = json.loads((self.home / "glossary.json").read_text(encoding="utf-8"))["seen"]
+        self.assertIn("mysql -p", seen)            # the option is still taught, without its value
+        self.assertIn("mysql -P", seen)
+
 
 class Ledger(Base):
     def test_chain_and_tamper(self):

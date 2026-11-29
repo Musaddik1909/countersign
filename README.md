@@ -99,6 +99,11 @@ Every miss became a test in `tests/`, and each fix was checked by replaying the 
 hooks. A pattern worth knowing: none of the misses came from an agent trying to get around Countersign. They came
 from careful, ordinary engineering (a quoted password, a transaction script) that the rules hadn't foreseen.
 
+One more was found while cleaning up afterwards: a search of every file Countersign had written turned up the lab
+password in its glossary, the list of commands and options it has already explained, saved as the "option"
+`-pLab-…`. The glossary now keeps only the option (`-p`) and never stores anything the secret filter would change,
+and a test checks every file Countersign writes, not just the record.
+
 ## Rules
 
 Put a `.countersign.json` in a project (or run `countersign.py policy --init`):
