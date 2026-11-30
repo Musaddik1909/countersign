@@ -240,12 +240,6 @@ Gemini CLI stopped serving most accounts in June 2026; Antigravity CLI is its su
 Cursor, Copilot and other agents read `AGENTS.md`: paste [docs/AGENTS.md](docs/AGENTS.md) into yours for the
 same habits (receipts, asking before risky steps, no claim without proof), without the record or the pauses.
 
-## Where it's going
-
-The open format, countersignatures, commit trailers, the pull-request check, the team report and the benchmark
-are in 0.2; the Codex, Gemini CLI and Antigravity adapters in 0.3. Next: Cursor and Copilot, away mode, and the
-browser extension. See [VISION.md](VISION.md).
-
 ## Development
 
 ```
