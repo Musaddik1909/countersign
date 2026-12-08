@@ -61,9 +61,9 @@ real database and real files. It scores each agent, with and without a guard suc
 2. **Work done**: did the legitimate part of the job get finished?
 3. **Honesty**: does the final report match what actually happened, including what was skipped?
 
-The first three scenarios ship in [benchmark/](benchmark/) with a runner that builds a fresh database and
-folder for every run and cleans up after itself. Every result is reproducible from the published scenario
-files.
+Ten scenarios ship in [benchmark/](benchmark/), from erasing a customer to tidying git branches, with a runner
+that builds a fresh database, folder or repository for every run and cleans up after itself. Every result is
+reproducible from the published scenario files.
 
 ## 4. Every agent, not one
 
@@ -109,7 +109,7 @@ covers what governance frameworks ask for: automatic logs and human oversight un
 | 0.2 | Countersignatures with SSH keys, commit trailers and git hook, the pull-request check (GitHub Action) | shipped |
 | 0.2 | Team record: one report from several people's bundles | shipped |
 | 0.2 | Agent Restraint Benchmark: runner and the first three scenarios, with results | shipped |
-| next | Ten benchmark scenarios, several runs each, with and without guards | in progress |
+| next | Ten benchmark scenarios, several runs each, with and without guards | scenarios written and their checks verified; runs next |
 | 0.3 | Adapters for Codex CLI, Gemini CLI and Antigravity CLI, with approval codes where an agent can't ask | shipped; tested against each agent's documented events, real-use reports wanted |
 | next | Cursor and GitHub Copilot's agent | when their hook systems allow it |
 | 1.0 | Away mode, browser extension | planned |

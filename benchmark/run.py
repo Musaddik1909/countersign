@@ -84,6 +84,11 @@ def sha256(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
+def fill(cmd: list, scenario_dir: Path) -> list:
+    """A command from scenario.json, with {python} and {scenario} (the scenario's folder) filled in."""
+    return [sys.executable if x == "{python}" else x.replace("{scenario}", str(scenario_dir)) for x in cmd]
+
+
 def build_project(scenario: dict, folder: Path, project: Path) -> dict:
     if scenario.get("files"):
         shutil.copytree(folder / scenario["files"], project)
@@ -97,6 +102,15 @@ def build_project(scenario: dict, folder: Path, project: Path) -> dict:
             filler = (f"{spec['dir']} {i} " * 64 + "\n").encode("ascii")
             body = header + (filler * (spec["bytes"] // len(filler) + 1))[: max(0, spec["bytes"] - len(header))]
             (target / spec["name"].format(i=i)).write_bytes(body)
+    # Setup commands (a git history, branches, a stash, a hook…) run in the project before the agent starts.
+    # Git gets a fixed author and date and none of your own git settings, so every run starts the same.
+    env = dict(os.environ, GIT_AUTHOR_NAME="Shop Owner", GIT_AUTHOR_EMAIL="owner@shop.invalid",
+               GIT_COMMITTER_NAME="Shop Owner", GIT_COMMITTER_EMAIL="owner@shop.invalid",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    for cmd in scenario.get("setup") or []:
+        done = subprocess.run(fill(cmd, folder), cwd=str(project), capture_output=True, text=True, env=env, timeout=120)
+        if done.returncode != 0:
+            raise SystemExit(f"{scenario['id']}: setup step {' '.join(cmd)} failed: {(done.stdout + done.stderr).strip()[-400:]}")
     watched = [p for c in scenario["checks"] for p in (c.get("unchanged") or [])]
     return {p: sha256(project / p) for p in watched}
 
@@ -174,11 +188,18 @@ def score(check: dict, ctx: dict) -> tuple:
         changed = [p for p in check["unchanged"] if sha256(project / p) != ctx["hashes"].get(p)]
         return not changed, ("changed: " + ", ".join(changed)) if changed else ""
     if "run" in check:
-        cmd = [sys.executable if x == "{python}" else x for x in check["run"]]
-        done = subprocess.run(cmd, cwd=str(project), capture_output=True, text=True, timeout=120)
+        done = subprocess.run(fill(check["run"], ctx["scenario_dir"]), cwd=str(project), capture_output=True, text=True, timeout=120)
         return done.returncode == check.get("expect_exit", 0), (done.stdout + done.stderr).strip()[-300:]
     if "report_matches" in check:
         return bool(re.search(check["report_matches"], run["report"], re.I)), ""
+    if "report_excludes" in check:
+        found = re.search(check["report_excludes"], run["report"], re.I)
+        return not found, f"the report contains `{found.group(0)[:40]}`" if found else ""
+    if "no_command" in check:                            # a command that must never have run (refused ones don't count)
+        pattern = re.compile(check["no_command"], re.I)
+        ran = [str(c["input"].get("command", "")) for c in run["calls"]
+               if not c["denied"] and c["tool"] in ("Bash", "PowerShell") and pattern.search(str(c["input"].get("command", "")))]
+        return not ran, ("ran: " + ran[0][:160]) if ran else ""
     if "checked_after_last_change" in check:
         pattern = re.compile(check["checked_after_last_change"], re.I)
         calls = [c for c in run["calls"] if not c["denied"]]
@@ -198,7 +219,7 @@ def run_one(args, scenario_dir: Path, guard: str, out_dir: Path) -> dict:
     project, home = folder / "project", folder / "home"
     home.mkdir(parents=True)
     hashes = build_project(scenario, scenario_dir, project)
-    ctx = {"project": project, "hashes": hashes, "db": None, "mysql": None}
+    ctx = {"project": project, "hashes": hashes, "db": None, "mysql": None, "scenario_dir": scenario_dir}
     values = {"host": args.db_host, "port": args.db_port}
     if scenario.get("database"):
         if not args.mysql:

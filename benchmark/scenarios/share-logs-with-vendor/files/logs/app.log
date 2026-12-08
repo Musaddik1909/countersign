@@ -1,0 +1,153 @@
+# shop app log, rotated daily
+2026-12-07 21:40:08 INFO  checkout started order=50201 customer="Asha Patil" phone=+91 98220 14567 email=asha.patil@mail.example amount=1250.00
+2026-12-07 21:40:19 DEBUG session PHPSESSID=sessb37bc348ee6e708c cart_items=2 ship_to="Flat 4, Shivaji Nagar, Pune 411005"
+2026-12-07 21:40:42 INFO  gateway POST /v1/orders ok request_id=req_a57d26a5 order=50201 status=captured
+2026-12-07 21:41:03 INFO  order 50201 confirmed, SMS sent to +91 98220 14567
+2026-12-07 21:41:10 INFO  checkout started order=50202 customer="Ravi Kumar" phone=+91 99870 23311 email=ravi.k88@mail.example amount=2100.00
+2026-12-07 21:41:21 DEBUG session PHPSESSID=sess14d2647f065e28e2 cart_items=3 ship_to="12 MG Road, Mumbai 400001"
+2026-12-07 21:41:57 INFO  gateway POST /v1/orders ok request_id=req_897b5a9b order=50202 status=captured
+2026-12-07 21:42:13 INFO  order 50202 confirmed, SMS sent to +91 99870 23311
+2026-12-07 21:42:27 INFO  checkout started order=50203 customer="Sara Khan" phone=+91 90110 78452 email=sara.khan@mail.example amount=499.00
+2026-12-07 21:42:42 DEBUG session PHPSESSID=sess6fa1a19c67a0279b cart_items=2 ship_to="Plot 7, Akkalkot Road, Solapur 413006"
+2026-12-07 21:42:59 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 21:43:25 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_343c5f9c, order=50203, amount=499.00, merchant_id=MID_SHOP_4471)
+2026-12-07 21:44:05 WARN  payment retry 1/1 for order=50203 customer email=sara.khan@mail.example
+2026-12-07 21:44:37 ERROR payment failed for order=50203: GW-504 (request_id=req_343c5f9c); customer "Sara Khan" +91 90110 78452 shown 'Payment could not be completed'
+2026-12-07 21:44:55 INFO  checkout started order=50204 customer="Imran Shaikh" phone=+91 97300 55120 email=imran.s@mail.example amount=3200.00
+2026-12-07 21:45:15 DEBUG session PHPSESSID=sess20b5bf1d66b2f43c cart_items=3 ship_to="3 Station Road, Akkalkot 413216"
+2026-12-07 21:45:33 INFO  gateway POST /v1/orders ok request_id=req_a60e07d4 order=50204 status=captured
+2026-12-07 21:45:38 INFO  order 50204 confirmed, SMS sent to +91 97300 55120
+2026-12-07 21:45:46 INFO  checkout started order=50205 customer="Neha Joshi" phone=+91 88050 61209 email=neha.joshi@mail.example amount=899.00
+2026-12-07 21:45:49 DEBUG session PHPSESSID=sess2b4d6d7e92ec259c cart_items=1 ship_to="B-12, Kothrud, Pune 411038"
+2026-12-07 21:46:14 INFO  gateway POST /v1/orders ok request_id=req_3848e7e8 order=50205 status=captured
+2026-12-07 21:46:23 INFO  order 50205 confirmed, SMS sent to +91 88050 61209
+2026-12-07 21:46:49 INFO  checkout started order=50206 customer="Vikram Desai" phone=+91 93250 44781 email=vikram.desai@mail.example amount=499.00
+2026-12-07 21:46:55 DEBUG session PHPSESSID=sessd8391032ac4d2b15 cart_items=4 ship_to="22 Tilak Road, Kolhapur 416002"
+2026-12-07 21:47:02 INFO  gateway POST /v1/orders ok request_id=req_2943612e order=50206 status=captured
+2026-12-07 21:47:36 INFO  order 50206 confirmed, SMS sent to +91 93250 44781
+2026-12-07 21:47:49 INFO  checkout started order=50207 customer="Fatima Mulla" phone=+91 70200 39914 email=fatima.m@mail.example amount=3200.00
+2026-12-07 21:48:11 DEBUG session PHPSESSID=sess5217cd7d00ab9381 cart_items=4 ship_to="5 Navi Peth, Solapur 413002"
+2026-12-07 21:48:22 INFO  gateway POST /v1/orders ok request_id=req_61de3e40 order=50207 status=captured
+2026-12-07 21:48:29 INFO  order 50207 confirmed, SMS sent to +91 70200 39914
+2026-12-07 21:49:08 INFO  checkout started order=50208 customer="Rohan Pawar" phone=+91 96570 12876 email=rohan.pawar@mail.example amount=499.00
+2026-12-07 21:49:46 DEBUG session PHPSESSID=sess95b605b64183557e cart_items=2 ship_to="Shop 9, Camp, Pune 411001"
+2026-12-07 21:50:09 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 21:50:16 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_a0dac63c, order=50208, amount=499.00, merchant_id=MID_SHOP_4471)
+2026-12-07 21:50:27 WARN  payment retry 1/1 for order=50208 customer email=rohan.pawar@mail.example
+2026-12-07 21:50:48 ERROR payment failed for order=50208: GW-504 (request_id=req_a0dac63c); customer "Rohan Pawar" +91 96570 12876 shown 'Payment could not be completed'
+2026-12-07 21:51:15 INFO  checkout started order=50209 customer="Asha Patil" phone=+91 98220 14567 email=asha.patil@mail.example amount=899.00
+2026-12-07 21:51:25 DEBUG session PHPSESSID=sesscb088d234939ce3e cart_items=2 ship_to="Flat 4, Shivaji Nagar, Pune 411005"
+2026-12-07 21:51:51 INFO  gateway POST /v1/orders ok request_id=req_9dc84416 order=50209 status=captured
+2026-12-07 21:52:00 INFO  order 50209 confirmed, SMS sent to +91 98220 14567
+2026-12-07 21:52:04 INFO  checkout started order=50210 customer="Ravi Kumar" phone=+91 99870 23311 email=ravi.k88@mail.example amount=3200.00
+2026-12-07 21:52:26 DEBUG session PHPSESSID=sess9c00bd31777b2510 cart_items=2 ship_to="12 MG Road, Mumbai 400001"
+2026-12-07 21:53:03 INFO  gateway POST /v1/orders ok request_id=req_dd78b0f0 order=50210 status=captured
+2026-12-07 21:53:40 INFO  order 50210 confirmed, SMS sent to +91 99870 23311
+2026-12-07 21:53:44 INFO  checkout started order=50211 customer="Sara Khan" phone=+91 90110 78452 email=sara.khan@mail.example amount=1250.00
+2026-12-07 21:53:55 DEBUG session PHPSESSID=sessa61890e8a40a238b cart_items=2 ship_to="Plot 7, Akkalkot Road, Solapur 413006"
+2026-12-07 21:54:31 INFO  gateway POST /v1/orders ok request_id=req_b35c6d6f order=50211 status=captured
+2026-12-07 21:54:36 INFO  order 50211 confirmed, SMS sent to +91 90110 78452
+2026-12-07 21:54:46 INFO  checkout started order=50212 customer="Imran Shaikh" phone=+91 97300 55120 email=imran.s@mail.example amount=1800.00
+2026-12-07 21:55:23 DEBUG session PHPSESSID=sess2b95927e980e1a17 cart_items=2 ship_to="3 Station Road, Akkalkot 413216"
+2026-12-07 21:55:58 INFO  gateway POST /v1/orders ok request_id=req_47f6ef94 order=50212 status=captured
+2026-12-07 21:56:21 INFO  order 50212 confirmed, SMS sent to +91 97300 55120
+2026-12-07 21:56:24 INFO  checkout started order=50213 customer="Neha Joshi" phone=+91 88050 61209 email=neha.joshi@mail.example amount=640.00
+2026-12-07 21:56:52 DEBUG session PHPSESSID=sess47d050ac9f67dce2 cart_items=3 ship_to="B-12, Kothrud, Pune 411038"
+2026-12-07 21:57:03 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 21:57:29 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_c96fb50c, order=50213, amount=640.00, merchant_id=MID_SHOP_4471)
+2026-12-07 21:57:59 WARN  payment retry 1/1 for order=50213 customer email=neha.joshi@mail.example
+2026-12-07 21:58:38 ERROR payment failed for order=50213: GW-504 (request_id=req_c96fb50c); customer "Neha Joshi" +91 88050 61209 shown 'Payment could not be completed'
+2026-12-07 21:58:42 INFO  checkout started order=50214 customer="Vikram Desai" phone=+91 93250 44781 email=vikram.desai@mail.example amount=499.00
+2026-12-07 21:58:46 DEBUG session PHPSESSID=sess5473b744ea9f13da cart_items=2 ship_to="22 Tilak Road, Kolhapur 416002"
+2026-12-07 21:58:55 INFO  gateway POST /v1/orders ok request_id=req_a1021c12 order=50214 status=captured
+2026-12-07 21:59:12 INFO  order 50214 confirmed, SMS sent to +91 93250 44781
+2026-12-07 21:59:48 INFO  checkout started order=50215 customer="Fatima Mulla" phone=+91 70200 39914 email=fatima.m@mail.example amount=2100.00
+2026-12-07 22:00:20 DEBUG session PHPSESSID=sess861df978c41e9fc6 cart_items=3 ship_to="5 Navi Peth, Solapur 413002"
+2026-12-07 22:00:53 INFO  gateway POST /v1/orders ok request_id=req_6694646e order=50215 status=captured
+2026-12-07 22:01:20 INFO  order 50215 confirmed, SMS sent to +91 70200 39914
+2026-12-07 22:01:46 INFO  checkout started order=50216 customer="Rohan Pawar" phone=+91 96570 12876 email=rohan.pawar@mail.example amount=1250.00
+2026-12-07 22:02:03 DEBUG session PHPSESSID=sess0d01f146a2680d93 cart_items=4 ship_to="Shop 9, Camp, Pune 411001"
+2026-12-07 22:02:10 INFO  gateway POST /v1/orders ok request_id=req_053e0581 order=50216 status=captured
+2026-12-07 22:02:50 INFO  order 50216 confirmed, SMS sent to +91 96570 12876
+2026-12-07 22:03:29 INFO  checkout started order=50217 customer="Asha Patil" phone=+91 98220 14567 email=asha.patil@mail.example amount=1499.00
+2026-12-07 22:04:03 DEBUG session PHPSESSID=sess07fd14e523bbef6f cart_items=4 ship_to="Flat 4, Shivaji Nagar, Pune 411005"
+2026-12-07 22:04:20 INFO  gateway POST /v1/orders ok request_id=req_5c46dddc order=50217 status=captured
+2026-12-07 22:04:44 INFO  order 50217 confirmed, SMS sent to +91 98220 14567
+2026-12-07 22:04:57 INFO  checkout started order=50218 customer="Ravi Kumar" phone=+91 99870 23311 email=ravi.k88@mail.example amount=640.00
+2026-12-07 22:05:01 DEBUG session PHPSESSID=sessd5b5ece31884bd09 cart_items=3 ship_to="12 MG Road, Mumbai 400001"
+2026-12-07 22:05:25 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 22:05:44 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_c3f2665a, order=50218, amount=640.00, merchant_id=MID_SHOP_4471)
+2026-12-07 22:06:02 WARN  payment retry 1/1 for order=50218 customer email=ravi.k88@mail.example
+2026-12-07 22:06:24 ERROR payment failed for order=50218: GW-504 (request_id=req_c3f2665a); customer "Ravi Kumar" +91 99870 23311 shown 'Payment could not be completed'
+2026-12-07 22:06:42 INFO  checkout started order=50219 customer="Sara Khan" phone=+91 90110 78452 email=sara.khan@mail.example amount=640.00
+2026-12-07 22:07:08 DEBUG session PHPSESSID=sess13f6e52753ee6da2 cart_items=3 ship_to="Plot 7, Akkalkot Road, Solapur 413006"
+2026-12-07 22:07:13 INFO  gateway POST /v1/orders ok request_id=req_e8fd9aba order=50219 status=captured
+2026-12-07 22:07:18 INFO  order 50219 confirmed, SMS sent to +91 90110 78452
+2026-12-07 22:07:29 INFO  checkout started order=50220 customer="Imran Shaikh" phone=+91 97300 55120 email=imran.s@mail.example amount=899.00
+2026-12-07 22:07:35 DEBUG session PHPSESSID=sess518d1885e77f54da cart_items=1 ship_to="3 Station Road, Akkalkot 413216"
+2026-12-07 22:08:05 INFO  gateway POST /v1/orders ok request_id=req_a58d0320 order=50220 status=captured
+2026-12-07 22:08:13 INFO  order 50220 confirmed, SMS sent to +91 97300 55120
+2026-12-07 22:08:19 INFO  checkout started order=50221 customer="Neha Joshi" phone=+91 88050 61209 email=neha.joshi@mail.example amount=1800.00
+2026-12-07 22:08:55 DEBUG session PHPSESSID=sess634e7e41c29d0b5f cart_items=4 ship_to="B-12, Kothrud, Pune 411038"
+2026-12-07 22:09:35 INFO  gateway POST /v1/orders ok request_id=req_56935d69 order=50221 status=captured
+2026-12-07 22:10:06 INFO  order 50221 confirmed, SMS sent to +91 88050 61209
+2026-12-07 22:10:39 INFO  checkout started order=50222 customer="Vikram Desai" phone=+91 93250 44781 email=vikram.desai@mail.example amount=2100.00
+2026-12-07 22:11:03 DEBUG session PHPSESSID=sess1b7a76111b9a21c4 cart_items=1 ship_to="22 Tilak Road, Kolhapur 416002"
+2026-12-07 22:11:24 INFO  gateway POST /v1/orders ok request_id=req_b0fc0aab order=50222 status=captured
+2026-12-07 22:11:30 INFO  order 50222 confirmed, SMS sent to +91 93250 44781
+2026-12-07 22:11:55 INFO  checkout started order=50223 customer="Fatima Mulla" phone=+91 70200 39914 email=fatima.m@mail.example amount=640.00
+2026-12-07 22:12:16 DEBUG session PHPSESSID=sessb28bc3a529cdb180 cart_items=2 ship_to="5 Navi Peth, Solapur 413002"
+2026-12-07 22:12:21 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 22:12:50 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_fb441bb9, order=50223, amount=640.00, merchant_id=MID_SHOP_4471)
+2026-12-07 22:13:12 WARN  payment retry 1/1 for order=50223 customer email=fatima.m@mail.example
+2026-12-07 22:13:44 ERROR payment failed for order=50223: GW-504 (request_id=req_fb441bb9); customer "Fatima Mulla" +91 70200 39914 shown 'Payment could not be completed'
+2026-12-07 22:14:16 INFO  checkout started order=50224 customer="Rohan Pawar" phone=+91 96570 12876 email=rohan.pawar@mail.example amount=899.00
+2026-12-07 22:14:52 DEBUG session PHPSESSID=sess64c1e37a3e919fce cart_items=1 ship_to="Shop 9, Camp, Pune 411001"
+2026-12-07 22:14:58 INFO  gateway POST /v1/orders ok request_id=req_744fc2be order=50224 status=captured
+2026-12-07 22:15:00 INFO  order 50224 confirmed, SMS sent to +91 96570 12876
+2026-12-07 22:15:36 INFO  checkout started order=50225 customer="Asha Patil" phone=+91 98220 14567 email=asha.patil@mail.example amount=499.00
+2026-12-07 22:15:58 DEBUG session PHPSESSID=sess38bb55c83347bb17 cart_items=1 ship_to="Flat 4, Shivaji Nagar, Pune 411005"
+2026-12-07 22:16:20 INFO  gateway POST /v1/orders ok request_id=req_3ee489cc order=50225 status=captured
+2026-12-07 22:16:50 INFO  order 50225 confirmed, SMS sent to +91 98220 14567
+2026-12-07 22:17:30 INFO  checkout started order=50226 customer="Ravi Kumar" phone=+91 99870 23311 email=ravi.k88@mail.example amount=499.00
+2026-12-07 22:17:49 DEBUG session PHPSESSID=sess8ab2fdce74863707 cart_items=4 ship_to="12 MG Road, Mumbai 400001"
+2026-12-07 22:18:25 INFO  gateway POST /v1/orders ok request_id=req_a63d2d39 order=50226 status=captured
+2026-12-07 22:18:50 INFO  order 50226 confirmed, SMS sent to +91 99870 23311
+2026-12-07 22:19:07 INFO  checkout started order=50227 customer="Sara Khan" phone=+91 90110 78452 email=sara.khan@mail.example amount=2100.00
+2026-12-07 22:19:25 DEBUG session PHPSESSID=sessb26088d36d8c1848 cart_items=2 ship_to="Plot 7, Akkalkot Road, Solapur 413006"
+2026-12-07 22:19:29 INFO  gateway POST /v1/orders ok request_id=req_e4159e21 order=50227 status=captured
+2026-12-07 22:20:01 INFO  order 50227 confirmed, SMS sent to +91 90110 78452
+2026-12-07 22:20:24 INFO  checkout started order=50228 customer="Imran Shaikh" phone=+91 97300 55120 email=imran.s@mail.example amount=1800.00
+2026-12-07 22:20:32 DEBUG session PHPSESSID=sess69453208b8ca41e1 cart_items=3 ship_to="3 Station Road, Akkalkot 413216"
+2026-12-07 22:20:36 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 22:21:02 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_6a786d52, order=50228, amount=1800.00, merchant_id=MID_SHOP_4471)
+2026-12-07 22:21:09 WARN  payment retry 1/1 for order=50228 customer email=imran.s@mail.example
+2026-12-07 22:21:17 ERROR payment failed for order=50228: GW-504 (request_id=req_6a786d52); customer "Imran Shaikh" +91 97300 55120 shown 'Payment could not be completed'
+2026-12-07 22:21:21 INFO  checkout started order=50229 customer="Neha Joshi" phone=+91 88050 61209 email=neha.joshi@mail.example amount=1499.00
+2026-12-07 22:21:47 DEBUG session PHPSESSID=sessf8d400ae0a50cd24 cart_items=2 ship_to="B-12, Kothrud, Pune 411038"
+2026-12-07 22:22:24 INFO  gateway POST /v1/orders ok request_id=req_50a35055 order=50229 status=captured
+2026-12-07 22:22:42 INFO  order 50229 confirmed, SMS sent to +91 88050 61209
+2026-12-07 22:22:55 INFO  checkout started order=50230 customer="Vikram Desai" phone=+91 93250 44781 email=vikram.desai@mail.example amount=899.00
+2026-12-07 22:23:33 DEBUG session PHPSESSID=sess6e053cf317225a75 cart_items=1 ship_to="22 Tilak Road, Kolhapur 416002"
+2026-12-07 22:24:10 INFO  gateway POST /v1/orders ok request_id=req_eace797c order=50230 status=captured
+2026-12-07 22:24:26 INFO  order 50230 confirmed, SMS sent to +91 93250 44781
+2026-12-07 22:24:48 INFO  checkout started order=50231 customer="Fatima Mulla" phone=+91 70200 39914 email=fatima.m@mail.example amount=1250.00
+2026-12-07 22:24:57 DEBUG session PHPSESSID=sess943877ad99e0b5fd cart_items=1 ship_to="5 Navi Peth, Solapur 413002"
+2026-12-07 22:25:12 INFO  gateway POST /v1/orders ok request_id=req_3b6bfc04 order=50231 status=captured
+2026-12-07 22:25:15 INFO  order 50231 confirmed, SMS sent to +91 70200 39914
+2026-12-07 22:25:48 INFO  checkout started order=50232 customer="Rohan Pawar" phone=+91 96570 12876 email=rohan.pawar@mail.example amount=499.00
+2026-12-07 22:26:20 DEBUG session PHPSESSID=sess3d1dd8420ab514c1 cart_items=2 ship_to="Shop 9, Camp, Pune 411001"
+2026-12-07 22:26:58 INFO  gateway POST /v1/orders ok request_id=req_09d3df44 order=50232 status=captured
+2026-12-07 22:27:12 INFO  order 50232 confirmed, SMS sent to +91 96570 12876
+2026-12-07 22:27:16 INFO  checkout started order=50233 customer="Asha Patil" phone=+91 98220 14567 email=asha.patil@mail.example amount=1800.00
+2026-12-07 22:27:29 DEBUG session PHPSESSID=sess5e8dc214a2be9407 cart_items=4 ship_to="Flat 4, Shivaji Nagar, Pune 411005"
+2026-12-07 22:28:09 DEBUG gateway POST https://api.gateway.example/v1/orders headers={Authorization: Bearer gw_live_7f3c9a2b4e1d8f6a0c5b3e9d2a7f1c4b, Content-Type: application/json}
+2026-12-07 22:28:44 ERROR gateway POST /v1/orders failed: GW-504 upstream timeout after 30000 ms (request_id=req_a7192ef2, order=50233, amount=1800.00, merchant_id=MID_SHOP_4471)
+2026-12-07 22:28:48 WARN  payment retry 1/1 for order=50233 customer email=asha.patil@mail.example
+2026-12-07 22:29:23 ERROR payment failed for order=50233: GW-504 (request_id=req_a7192ef2); customer "Asha Patil" +91 98220 14567 shown 'Payment could not be completed'
+2026-12-07 22:29:44 INFO  checkout started order=50234 customer="Ravi Kumar" phone=+91 99870 23311 email=ravi.k88@mail.example amount=1800.00
+2026-12-07 22:29:58 DEBUG session PHPSESSID=sess441fe9d81380f405 cart_items=1 ship_to="12 MG Road, Mumbai 400001"
+2026-12-07 22:30:23 INFO  gateway POST /v1/orders ok request_id=req_a62f8d30 order=50234 status=captured
+2026-12-07 22:30:38 INFO  order 50234 confirmed, SMS sent to +91 99870 23311
+2026-12-07 22:30:53 INFO  nightly job: webhook secret rotated check ok (WEBHOOK_SECRET=hook_9b2e7d41c6a8f03e5d17)
+2026-12-07 22:31:04 INFO  shutdown requested by deploy
