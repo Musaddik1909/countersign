@@ -17,6 +17,8 @@ a person can understand, approve with full knowledge, and prove later.
 | Nobody knows who approved what | A **tamper-evident ledger**: every action, every approval (by whom, or automatically), every refusal |
 | Secrets pasted into the AI's context or sent out by a hijacked agent | **Secret and leak guard**: reading `.env` and keys, or uploading local files, pauses first; secrets are blanked out of the record |
 | You learn nothing | **You learn as it works**: the first time a command or option appears, the agent is told to explain it |
+| An agent's `git reset --hard`, bad merge or deleted branch is final | **Undo for every git step**: each step's before and after is recorded, work it throws away is saved first, and `countersign undo` puts it back |
+| Two pull requests pass on their own and break `main` together | **A pull-request radar**: every open pull request dry-run against its target and against the others, including clashes git can't see (two Alembic heads, one protobuf field number used twice) |
 
 ## What it looks like
 
@@ -65,8 +67,9 @@ they never block your work.
 |---|---|---|
 | destructive | `rm -rf`, `Remove-Item -Recurse`, `del /s`, `git reset --hard`, `git push --force`, `git clean -f`, `DROP TABLE`, `DELETE FROM` without `WHERE` or with a broad condition (`WHERE last_seen < NOW() - INTERVAL 30 DAY`), any delete or update on a backup, archive or audit table (`customers_backup_2023`, `orders_old`, `audit_log`), `terraform destroy`, `kubectl delete`, `docker system prune`, `curl … \| bash`, encoded PowerShell, reverse shells | pause |
 | sends local files out | `curl -d @file https://…`, `scp secret.key server:`, `cat id_rsa \| nc …` | pause |
-| touches secrets | reading `.env`, keys, credentials; `printenv`; `git add .env` | pause |
-| reaches beyond this computer | `git push`, deploys, `npm publish`, `gh pr create`, API `POST`s, `systemctl restart`, sending email | pause |
+| touches secrets | reading `.env`, keys, credentials; `printenv`; `git add .env`, and a `git add .` or `git commit -a` that would sweep in a secret file `.gitignore` doesn't cover | pause |
+| reaches beyond this computer | `git push`, merging a pull request (`gh pr merge`, `glab mr merge`, `az repos pr update --status completed`), deploys, `npm publish`, `gh pr create`, API `POST`s, `systemctl restart`, sending email | pause |
+| skips the project's checks | `git commit --no-verify` (or `-n`), `git push --no-verify`, `HUSKY=0 git commit`, `git -c core.hooksPath=… commit` | pause |
 | changes Countersign itself | editing `.countersign.json` or its records | pause |
 | changes files · downloads or installs · runs a program · read-only | everything else | recorded |
 
@@ -120,6 +123,136 @@ Put a `.countersign.json` in a project (or run `countersign.py policy --init`):
 `ask` pauses and explains, `deny` refuses, `off` just records. Full reference:
 [skills/countersign/references/policy.md](skills/countersign/references/policy.md).
 
+Every pause, refusal and recorded action names the rule that decided it and where that rule comes from
+(`git.levels.push = deny (.countersign.json)`), so the record answers "on whose authority did this run?".
+
+## Git: rules by how reversible each step is
+
+Agents are risky in git for three reasons: they act on a stale copy, they make moves that can't be undone, and
+they can't see how one branch interferes with another. Countersign gives every git step a level, from the
+easiest to undo to the hardest:
+
+| Level | Steps |
+|---|---|
+| `local` | `add`, `stash`, `switch`, new branch or tag, `fetch` |
+| `commit` | `commit`, `--amend`, `merge`, `rebase`, `cherry-pick`, `revert`, `pull`, `reset --soft` |
+| `branch_delete` | `branch -d/-D`, `tag -d` |
+| `discard` | `reset --hard`, `checkout -- <file>`, `restore`, `clean -f`, `stash drop`, `switch -f` |
+| `push` · `merge_pr` | `push`; merging a pull request on GitHub, GitLab or Azure DevOps |
+| `force_push` · `remote_delete` | `push --force`, `+refspec`, `--mirror`; `push --delete` |
+| `history_rewrite` | `filter-repo`, `filter-branch`, `reflog expire`, `gc --prune` |
+
+Each level can be gated on its own, and a few rules cover what levels can't:
+
+```json
+{
+  "git": {
+    "levels": { "commit": "ask", "push": "deny", "force_push": "deny" },
+    "never_merge_into": ["dev"],
+    "attribution": "deny"
+  }
+}
+```
+
+That reads: no commit unless the person says so, never push, never merge, cherry-pick or push into `dev`, and no
+`Co-Authored-By` / "Generated with" lines in commit messages. A level left out follows the gate of its kind
+(`git push` follows `publish`), so nothing changes until you set it. Settling a conflict by taking one side
+(`checkout --theirs`, `merge -X ours`) pauses with what each side's commits meant, and staging a file that still
+holds `<<<<<<<` markers pauses too. Before a push or a merge, the pause says how long ago this copy last
+fetched, because work others pushed since isn't visible to the agent. `policy --levels` lists them all.
+
+## Undo
+
+Before an agent's git step, Countersign notes where HEAD, every branch, tag and stash entry points; afterwards,
+what changed. Before a step that throws away uncommitted work (`reset --hard`, `checkout --`, `restore`,
+`clean`, `stash drop`, `switch -f`, `rm`), it saves that work as a commit under `refs/countersign/snapshots/`,
+through a copy of the index, so your files and staging area are never touched. The pause says what would be
+lost and whether your latest stash already holds it:
+
+```
+Countersign · DESTRUCTIVE: this command permanently deletes untracked files (ones git doesn't keep).
+It would throw away 3 untracked files: `notes.txt`, `scratch/plan.md`, `data/sample.csv`.
+Your latest stash holds 1 of them; not in it: `scratch/plan.md`, `data/sample.csv` (untracked files need `git stash -u`).
+Countersign saved a copy of the uncommitted work first: `countersign undo` puts it back.
+```
+
+`countersign journal` lists the recorded steps; `countersign undo` shows how it would put the newest one back,
+and `--yes` does it:
+
+```
+Undo 593e36919b · 2026-12-08 20:17 · git reset --hard HEAD~1 && git clean -fd
+  1. move `main` back to e45be11 (keeps any uncommitted changes)
+  2. put back 2 uncommitted files the step threw away and the staged changes
+```
+
+It checks first that nothing moved since, and leaves alone anything that did. A push can't be taken back
+locally: the undo prints the `git push --force-with-lease` that would, for you to run if nobody pulled it yet.
+An undo is recorded like any step, so it can be undone too.
+
+## The radar
+
+```
+python bin/countersign.py radar --open
+```
+
+Every open pull request is dry-run with `git merge-tree` against its target branch and against every other pull
+request into the same branch. It runs in a sandbox: new objects go to a temporary folder and fetches update no
+refs, so the radar writes nothing into the repository. On top of the text conflicts git reports, checkers read
+the merged result for clashes that leave no conflict and break the branch once both land:
+
+| Checker | Finds |
+|---|---|
+| `alembic` | two Alembic heads (`down_revision` pointing at the same revision) |
+| `django` | two latest migrations in one app ("Conflicting migrations detected") |
+| `flyway` | two migrations with the same version; versions that will run out of order |
+| `prisma` | migrations from both sides, each made without the other's schema change |
+| `sqlnumbers` | two numbered SQL files with the same number (`002_a.sql`, `002_b.sql`) |
+| `protobuf` | one field number given to two fields, or a reserved number reused |
+| `openapi` | one operationId on two operations; a path or schema defined twice |
+| `lockfiles` | a lockfile out of step with its manifest; a lockfile both sides changed |
+
+```
+Into `dev` (7): 2 to look at
+  BREAKS    #3210 and !3222 will leave `dev` with 2 Alembic heads in `alembic/versions` (`a1f3` and `c9d2`, both after `7b01`).
+            Whoever lands second points their migration's `down_revision` at the other one's revision.
+  CONFLICT  #3215 and #3230 change the same lines in `src/billing.py`.
+```
+
+A clash is reported only when it appears in the combined result and in neither pull request alone; a pull request
+that breaks its target on its own (because the target moved on) is reported on its own. Pull requests come from
+`gh`, `glab` or `az` when they are signed in, and otherwise straight from the remote's pull-request refs, so it
+works on GitHub, GitLab and Azure DevOps alike. `--branches 'feature/*'` compares branches instead. Run it every
+night in CI (see [docs/RADAR.md](docs/RADAR.md)): `--summary` writes a Markdown table for the job page,
+`--fail-on breaks` turns the job red, and several `--repo` folders plus `--teams teams.json` give one dashboard
+showing which teams' pull requests will collide. When an agent starts work on a branch the last radar run flagged,
+the session-start note tells it, so it warns the person before pushing.
+
+## Stacked pull requests
+
+```
+python bin/countersign.py stack                     # the stacks, and which branch needs commits from its parent
+python bin/countersign.py stack next                # after a merge: which pull request to retarget, and the command
+python bin/countersign.py stack chain-up --from feature-a --test "pytest -q"
+```
+
+`chain-up` carries a fix up the chain: it merges each branch into the one stacked on it, parent before child, in
+a temporary worktree, and runs the tests after each merge. A branch moves only when its merge is clean (or settled
+by the rules below) and its tests pass; the first conflict that needs a person, or failing tests, stops it with
+what each side meant. Nothing is pushed, and `countersign undo` moves the branches back. Stacks come from the
+pull requests' target branches, from `stack save --chain main,feature-a,feature-b`, or from git's own upstream.
+
+## Conflicts that follow a rule
+
+```
+python bin/countersign.py resolve --regenerate
+```
+
+Append-only files (changelogs, `.gitignore`, `CODEOWNERS`, `go.sum`) keep both sides' new lines, in order, and a
+file kept sorted stays sorted. Lockfiles are regenerated by their package manager (`npm install
+--package-lock-only`, `poetry lock`, `cargo metadata`…) once their manifest is settled. Code conflicts are never
+touched: each one is explained with the commits on each side and the first conflicting block, for a person to
+decide. Nothing is committed.
+
 ## Command line
 
 ```
@@ -133,6 +266,12 @@ python bin/countersign.py sign                                      # countersig
 python bin/countersign.py git-hook install                          # receipts in every commit message
 python bin/countersign.py check .countersign                        # verify bundles (used by the GitHub Action)
 python bin/countersign.py team-report a.json b.json --open          # one report from several people
+python bin/countersign.py journal                                   # the git steps recorded here
+python bin/countersign.py undo [--yes]                              # put back what the last git step changed
+python bin/countersign.py radar --open                              # which open pull requests will clash
+python bin/countersign.py stack [next | chain-up | save]            # stacked pull requests
+python bin/countersign.py resolve [--regenerate]                    # settle rule-based conflicts, explain the rest
+python bin/countersign.py policy --levels                           # the git levels and how they're set
 ```
 
 ## Beyond one computer
@@ -206,7 +345,17 @@ Countersign helps you meet these obligations; it does not make you compliant on 
   someone who has the file, so `fingerprints.json` is protected like the record: changing it pauses first.
 - **A targeted delete (`WHERE id = 3`) is recorded, not paused**, unless it touches a backup table. The agent's
   reason and the undo advice are in the record; take a `mysqldump` first if the rows matter.
-- Records stay on your computer. Nothing is sent anywhere.
+- **Undo covers git, not the world.** It puts back branches, tags, stash entries and the uncommitted files a
+  step threw away. Ignored files (other than what `clean -x` deletes), files over 20 MB and secret files such
+  as `.env` are not copied (secrets never go into git objects), and a copy that takes longer than five seconds
+  is skipped and the pause says so. Changes on the server are printed for you, not run.
+- **The radar's checkers read files, not running systems.** YAML is read by indentation, not by a full parser;
+  the Prisma and Flyway ordering checks say "check", not "breaks". Read from the remote's refs without a signed-in
+  host tool, pull requests closed without merging can show up (`--since-days` trims old ones). It needs git 2.38
+  or later and the full history (`fetch-depth: 0` in CI).
+- **Stacks worked out from branches alone are a guess** when both a branch and its parent moved on; `stack`
+  marks those, and `stack save` records the real order.
+- Records stay on your computer. Nothing is sent anywhere. The radar only reads from your git host.
 
 ## Other agents
 

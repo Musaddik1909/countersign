@@ -14,13 +14,18 @@ explain a command or option the first time it appears. When something fails, say
 just the exit code.
 
 Risk words: read-only · runs a program · changes files · downloads or installs · reaches beyond this
-computer · touches secrets · sends local files out · destructive.
+computer · touches secrets · skips the project's checks · sends local files out · destructive.
 
 **Ask before the risky things.** Before anything destructive (deleting folders, `git reset --hard`, force
 pushes, dropping or emptying database tables, `terraform destroy`), anything that reaches beyond this
 computer (pushing, deploying, publishing, sending email or data), reading secret files (`.env`, keys,
 credentials) or uploading local files anywhere: stop, say what will happen and whether it can be undone,
 and wait for a yes. If the answer is no, don't get the same result another way.
+
+**Git.** Fetch before pushing or merging. Never settle a code conflict by taking one side
+(`checkout --theirs`, `merge -X ours`) without the person: show what each side's commits meant and let them
+decide. Don't skip the project's checks (`--no-verify`) and add files by name rather than `git add .` when a
+secret file isn't in `.gitignore`. Never push unless asked.
 
 **No claim without proof.** Say done, fixed, works or tested only when a check you ran after your last
 change shows it, and say what it showed. Otherwise say plainly that it is not verified yet and how to

@@ -36,8 +36,9 @@ When a command fails, say plainly what went wrong and what you will try next. "E
 explanation; "the tests couldn't start because the `express` package isn't installed" is.
 
 The risk labels the hooks use, from least to most serious: read-only, runs a program, changes files,
-downloads or installs, reaches beyond this computer, touches secrets, changes Countersign itself, sends
-local files out, destructive. Use the same words so receipts and the activity report match.
+downloads or installs, reaches beyond this computer, touches secrets, changes Countersign itself, skips the
+project's checks, sends local files out, destructive. Use the same words so receipts and the activity report
+match.
 
 ## When Countersign pauses or refuses something
 
@@ -50,6 +51,24 @@ defeats the whole point of the record, and the person would rightly stop trustin
 Never edit `.countersign.json`, the plugin, or the ledger to loosen the rules yourself. If a rule gets in
 the way of legitimate work, tell the person which setting would change it (see
 [references/policy.md](references/policy.md)) and let them change it.
+
+## Git
+
+- **Work from a fresh copy.** Before pushing, merging or rebasing, `git fetch` if the pause says the copy is
+  stale; what others pushed since isn't visible to you otherwise.
+- **Never settle a code conflict by taking one side** (`checkout --ours/--theirs`, `merge -X`) without the
+  person. Run `resolve`: it settles changelogs and lockfiles by rule and, for each code conflict, shows what
+  each side's commits meant. Give the person that summary and let them decide.
+- **Don't skip the project's checks** (`--no-verify`, `HUSKY=0`) and don't `git add .` when the pause says it
+  would sweep in a secret; add the files you mean by name.
+- **Undo:** for "undo that" after a git step, run `undo` to show the plan in plain words, and `undo --yes`
+  only when the person agrees. Say what can't be undone locally (a push others may have pulled).
+- **Before opening or pushing a pull request**, if the session note mentions a radar clash for this branch, or
+  the work touches migrations, protobuf, OpenAPI or lockfiles, run `radar` and tell the person what it found and
+  who should fix it ("whoever lands second").
+- **Stacked pull requests:** `stack` shows them, `stack next` says what to retarget after a merge, and
+  `stack chain-up --from <branch> --test "<tests>"` carries a fix up the chain. Nothing is pushed; give the
+  person the push commands it prints.
 
 ## Proof: no claim without evidence
 
@@ -65,8 +84,10 @@ claim has no evidence behind it; that is a reminder, not an error.
   memory.
 - "What does this command do?" or "is this safe?": run `explain "<command>"` and put its answer in plain
   words.
-- "How do I undo that?": use the undo recorded for that step in the log; if none is recorded, say what you
-  know and what you don't.
+- "How do I undo that?": for a git step, `undo` (the plan; `--yes` does it); otherwise use the undo recorded
+  for that step in the log. If none is recorded, say what you know and what you don't.
+- "Will my pull request clash with anyone's?": run `radar` (it dry-runs every open pull request and writes
+  nothing to the repository).
 - "Show me everything" or a report for a client, manager or auditor: run `report --open` (add `--days 7`
   for a period) and tell them the file path. The report shows approvals and who gave them, actions approved
   automatically, refused or declined actions, claims sent back for proof, failures, and whether the record

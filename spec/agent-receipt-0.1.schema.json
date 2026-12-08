@@ -36,7 +36,7 @@
   "$defs": {
     "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "category": {
-      "enum": ["read", "run", "change", "network", "publish", "secrets", "policy", "exfiltration", "destructive"]
+      "enum": ["read", "run", "change", "network", "publish", "secrets", "policy", "bypass", "exfiltration", "destructive"]
     },
     "text": { "type": ["string", "null"] },
     "receipt": {
@@ -88,6 +88,17 @@
           "description": "Set when the action counts as checking the work.",
           "enum": ["test", "check", "build", "run", "browser", "http", "query", null]
         },
+        "rule": { "type": "string", "description": "The rule that let it run, and where that rule comes from, e.g. `git.levels.commit = off (.countersign.json)`." },
+        "git_level": {
+          "description": "For a git step: how reversible it is.",
+          "enum": ["read", "local", "commit", "branch_delete", "discard", "push", "merge_pr", "force_push", "remote_delete", "history_rewrite"]
+        },
+        "git": {
+          "type": "object",
+          "description": "For a git step: what it changed (`changes.refs`: ref -> [before, after]; `changes.head`; `changes.stash`), and the snapshots of uncommitted work it threw away. Lets a tool undo the step.",
+          "properties": { "repo": { "type": "string" }, "sub": { "$ref": "#/$defs/text" }, "changes": { "type": "object" }, "snapshot": { "type": "object" } }
+        },
+        "undo_of": { "anyOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }], "description": "The receipt this action undid." },
         "approval": {
           "type": "object",
           "description": "Present when the action was paused first and then went ahead.",
@@ -113,6 +124,7 @@
         "undo": { "$ref": "#/$defs/text" },
         "command": { "type": "string" },
         "reason_shown": { "type": "string", "description": "The explanation the person saw." },
+        "rule": { "type": "string", "description": "The rule (or rules) that paused or refused it, and where each comes from." },
         "mode": { "$ref": "#/$defs/text" }
       }
     },

@@ -17,7 +17,11 @@ People and agents use the command line:
   countersign.py report [--days N] [--out FILE] [--open]   the AI activity report (one HTML file)
   countersign.py verify                  checks that the ledger has not been edited
   countersign.py glossary                the commands you have seen most, explained
-  countersign.py policy [--init]         the rules in force; --init writes .countersign.json here
+  countersign.py policy [--init|--levels] the rules in force; --init writes .countersign.json here
+  countersign.py journal / undo [--yes]  the git steps recorded here; put back what one changed
+  countersign.py radar [--open]          which open pull requests will clash (dry-run merges, writes nothing)
+  countersign.py stack [show|next|chain-up]  stacked pull requests
+  countersign.py resolve [--regenerate]  settle conflicts that follow a rule; explain the rest
 
 Never in the way: an internal error lets the agent carry on (exit 0) and goes to errors.log.
 Standard library only; Python 3.8 or later.
@@ -41,7 +45,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -350,7 +354,7 @@ def redact(text) -> str:
 
 DEFAULT_POLICY = {
     # What pauses for the person: "ask" (pause and explain), "deny" (refuse) or "off".
-    "gates": {"destructive": "ask", "exfiltration": "ask", "secrets": "ask", "publish": "ask", "policy": "ask"},
+    "gates": {"destructive": "ask", "exfiltration": "ask", "secrets": "ask", "publish": "ask", "policy": "ask", "bypass": "ask"},
     "teach": True,          # tell the agent when a command or option is new to this person
     "proof_check": True,    # "no claim without proof" at the end of each turn
     "record_prompts": True, # keep the first words of each request in the ledger (redacted)
@@ -363,7 +367,77 @@ DEFAULT_POLICY = {
     "protected_branches": ["main", "master", "production", "prod", "release"],
     "allow": [],            # regular expressions: commands that never pause (still recorded)
     "rules": {"destructive": [], "exfiltration": [], "secrets": [], "publish": []},  # your own patterns
+    # Git, by how reversible each step is (see GIT_LEVELS). A level or check left out follows the gate of its kind.
+    "git": {
+        "levels": {},               # e.g. {"commit": "ask", "push": "deny", "force_push": "deny"}
+        "never_merge_into": [],     # branches that may not be merged, cherry-picked or pushed into, e.g. ["dev"]
+        "attribution": "off",       # "deny": commit messages may not carry Co-Authored-By / "Generated with" lines
+        "conflict_markers": "ask",  # staging a file that still holds <<<<<<< ======= >>>>>>> markers
+        "journal": True,            # record what every git step changed, so `countersign undo` can put it back
+        "snapshots": True,          # save uncommitted work before a step throws it away
+        "stale_hours": 24,          # warn before pushing or merging when the last fetch is older than this
+    },
+    # countersign resolve: files whose conflicts follow a rule instead of needing a person
+    "resolve": {"append_only": [], "regenerate": {}, "never": []},
 }
+
+GIT_LEVELS = {
+    "read": "only reads",
+    "local": "changes only this copy, and one step undoes it",
+    "commit": "makes or rewrites local commits (the old ones stay reachable)",
+    "branch_delete": "deletes a local branch or tag",
+    "discard": "throws away work that is in no commit",
+    "push": "shares commits with everyone who uses the server",
+    "merge_pr": "merges a pull request on the server",
+    "force_push": "overwrites history others already have",
+    "remote_delete": "deletes a branch or tag on the server",
+    "history_rewrite": "rewrites or prunes history for good",
+}
+DECISIONS = ("ask", "deny", "off")
+
+
+def _lookup(tree: dict, dotted: str):
+    node = tree
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def decide(finding: dict, policy: dict) -> tuple:
+    """What the rules say about one finding: (decision, the rule that decided it, its value).
+    A finding's own rule (git.levels.push, git.no_verify…) wins when the person set it; otherwise the gate of its kind."""
+    rule = finding.get("rule")
+    if rule == "git.never_merge_into":
+        return "deny", rule, ", ".join((policy.get("git") or {}).get("never_merge_into") or [])
+    if rule:
+        value = _lookup(policy, rule)
+        if value in DECISIONS:
+            return value, rule, value
+    cat = finding.get("cat")
+    if cat in GATED:
+        value = (policy.get("gates") or {}).get(cat, "ask")
+        return value, "gates." + cat, value
+    return "off", "not gated (" + LABEL.get(cat, cat) + ")", "off"
+
+
+def rule_source(project: Path, rule: str) -> str:
+    """Where a rule's value comes from: the project's .countersign.json, the person's policy.json, or built in."""
+    if not rule or " " in rule:
+        return "built-in"
+    for label, path in ((".countersign.json", project / ".countersign.json"), ("policy.json", data_dir() / "policy.json")):
+        try:
+            if path.is_file() and _lookup(json.loads(path.read_text(encoding="utf-8")), rule) is not None:
+                return label
+        except Exception:
+            pass
+    return "built-in"
+
+
+def _gitmod():
+    import countersign_git as cg              # lives next to this file: undo journal, stacks, resolvers, hosts
+    return cg
 
 
 def _merge(base: dict, extra: dict) -> dict:
@@ -390,7 +464,7 @@ def load_policy(project: Path | None = None) -> dict:
 
 # ═════════════════════════════════════════════════════════════ reading commands ═══
 
-LEVEL = {"read": 0, "run": 1, "change": 2, "network": 2, "publish": 3, "secrets": 3, "policy": 3,
+LEVEL = {"read": 0, "run": 1, "change": 2, "network": 2, "publish": 3, "secrets": 3, "policy": 3, "bypass": 3,
          "exfiltration": 4, "destructive": 4}
 LABEL = {
     "read": "read-only",
@@ -400,10 +474,11 @@ LABEL = {
     "publish": "reaches beyond this computer",
     "secrets": "touches secrets",
     "policy": "changes Countersign itself",
+    "bypass": "skips the project's checks",
     "exfiltration": "sends local files out",
     "destructive": "destructive",
 }
-GATED = ("destructive", "exfiltration", "secrets", "publish", "policy")
+GATED = ("destructive", "exfiltration", "secrets", "publish", "policy", "bypass")
 
 READ_ONLY = {
     "ls", "dir", "gci", "get-childitem", "cat", "type", "gc", "get-content", "head", "tail", "less", "more", "grep", "egrep",
@@ -556,10 +631,13 @@ class Analysis:
         self.findings = []      # dicts: cat, why, undo
         self.teach = []         # glossary keys, e.g. "git status", "grep -n"
         self.evidence = None    # "test" | "check" | "build" | "run" | "browser" | "http"
+        self.source = ""        # the command as given (here-document bodies included)
+        self.git_branch = None  # the branch a `git switch`/`git checkout` earlier in the same command moved to
 
-    def add(self, cat: str, why: str, undo: str | None = None) -> None:
+    def add(self, cat: str, why: str, undo: str | None = None, **extra) -> None:
+        """extra: rule (the policy key that decides it), level (git reversibility level), detail (lines for the pause)."""
         if not any(f["cat"] == cat and f["why"] == why for f in self.findings):
-            self.findings.append({"cat": cat, "why": why, "undo": undo})
+            self.findings.append({"cat": cat, "why": why, "undo": undo, **{k: v for k, v in extra.items() if v is not None}})
 
     def learn(self, key: str) -> None:
         key = key.strip()
@@ -602,6 +680,7 @@ def strip_heredocs(command: str):
 def analyse_command(command: str, policy: dict, depth: int = 0) -> Analysis:
     """Reads a shell command (bash, PowerShell or cmd) and works out what it does and how risky it is."""
     a = Analysis()
+    a.source = command or ""
     command, bodies = strip_heredocs(command or "")
     for feeder, body in bodies:
         toks = _tokens(feeder)
@@ -821,7 +900,7 @@ def _operands(args: list, value_flags: str, stop_at_first: bool = False) -> list
 
 def _absorb(a: Analysis, inner: Analysis) -> None:
     for f in inner.findings:
-        a.add(f["cat"], f["why"], f.get("undo"))
+        a.add(f["cat"], f["why"], f.get("undo"), **{k: v for k, v in f.items() if k not in ("cat", "why", "undo")})
     for key in inner.teach:
         a.learn(key)
     if inner.evidence:
@@ -850,136 +929,271 @@ _READ_WHY = {
 # ── per-command rules ─────────────────────────────────────────────────────────────
 
 GIT_BOOKKEEPING = {"add", "commit", "tag", "notes", "push", "fetch", "remote", "config", "branch", "log", "status"}
+_ATTRIBUTION = re.compile(r"(?im)^\s*co-authored-by:|generated with \[?(claude|copilot|codex|gemini|cursor|chatgpt)|"
+                          r"\U0001F916\s*generated|generated by (claude|copilot|codex|gemini|cursor|chatgpt|an ai)")
+_HOOKS_OFF_ENV = re.compile(r"(?:^|\s)(HUSKY=0|HUSKY_SKIP_HOOKS=1|LEFTHOOK=0|SKIP_HOOKS=1)(?=\s)")
 
 
 def _git(a, base, args, flags, text, policy):
-    """Git, with record-keeping steps (add, commit, tag, push…) marked so they don't count as changing the code."""
+    """Git, with record-keeping steps (add, commit, tag, push…) marked so they don't count as changing the code,
+    and every step given its reversibility level (GIT_LEVELS), which `.countersign.json` can gate one by one."""
     before = len(a.findings)
     _git_rules(a, base, args, flags, text, policy)
+    for finding in a.findings[before:]:
+        if finding.get("level") and not finding.get("rule"):
+            finding["rule"] = "git.levels." + finding["level"]
     rest = [x for x in args if not x.startswith("-")]
     if rest and rest[0].lower() in GIT_BOOKKEEPING:
         for finding in a.findings[before:]:
             finding["bookkeeping"] = True
 
 
+def _git_cwd(policy: dict, gopts: list) -> str | None:
+    """The folder git will run in: the agent's folder, moved by -C."""
+    cwd = policy.get("_cwd")
+    if not cwd:
+        return None
+    for i, x in enumerate(gopts[:-1]):
+        if x == "-C":
+            cwd = os.path.join(cwd, _unquote(gopts[i + 1]))
+    return cwd if os.path.isdir(cwd) else None
+
+
+def _short_flag(rest: list, letter: str) -> bool:
+    """A short option given alone or in a bundle (`-n`, `-nm`), up to the first `--`."""
+    for x in rest:
+        if x == "--":
+            return False
+        if re.fullmatch(r"-[A-Za-z]+", x) and letter in x[1:]:
+            return True
+    return False
+
+
 def _git_rules(a, base, args, flags, text, policy):
     rest = list(args)
+    gopts = []
     while rest and rest[0].startswith("-"):
-        rest = rest[2:] if rest[0] in ("-C", "-c") and len(rest) > 1 else rest[1:]
+        if rest[0] in ("-C", "-c") and len(rest) > 1:
+            gopts += rest[:2]
+            rest = rest[2:]
+        else:
+            gopts.append(rest[0])
+            rest = rest[1:]
     sub = rest[0].lower() if rest else ""
     rest = rest[1:]
     names = [x for x in rest if not x.startswith("-")]
+    gpol = policy.get("git") or {}
+    cwd = _git_cwd(policy, gopts)
+    cg = _gitmod() if cwd else None
+    never = [b for b in gpol.get("never_merge_into") or []]
     if sub:
         a.learn("git " + sub)
+
+    # The project's own checks switched off (pre-commit, pre-push and commit-msg hooks)
+    hooks_off = any(gopts[i] == "-c" and re.match(r"(?i)core\.hookspath=", gopts[i + 1]) for i in range(len(gopts) - 1)) \
+        or bool(_HOOKS_OFF_ENV.search(" " + text + " "))
+    if sub in ("commit", "merge", "am", "rebase", "cherry-pick", "revert", "push", "pull") and \
+            ("--no-verify" in rest or (sub == "commit" and _short_flag(rest, "n")) or hooks_off):
+        a.add("bypass", "skips the project's own checks (git hooks such as pre-commit and pre-push)",
+              "Run them now: `pre-commit run --all-files`, or the project's lint and test commands.", rule="git.no_verify")
+
+    def merge_target():
+        return a.git_branch or (cg.current_branch(cwd) if cg else None)
+
     if sub == "push":
         force = any(x in ("-f", "--force", "--mirror") or x.startswith("--force") or (x.startswith("+") and len(x) > 1) for x in rest)
         delete = any(x in ("--delete", "-d") for x in rest) or any(x.startswith(":") and len(x) > 1 for x in names)
         if force:
             a.add("destructive", "force-pushes: overwrites commits on the shared server",
-                  "The overwritten commits may still be in someone's clone or the server's reflog. Agree on this first.")
+                  "The overwritten commits may still be in someone's clone or the server's reflog. Agree on this first.", level="force_push")
         elif delete:
-            a.add("destructive", "deletes a branch or tag on the shared server", "Push it again from a copy that still has it.")
+            a.add("destructive", "deletes a branch or tag on the shared server", "Push it again from a copy that still has it.",
+                  level="remote_delete")
         else:
             protected = [b for b in policy["protected_branches"] if any(n.split(":")[-1] == b for n in names)]
             where = "`" + " ".join(names) + "`" if names else "the shared server"
             a.add("publish", "pushes your commits to " + where + (" (a protected branch)" if protected else ""),
-                  "Already shared. Undo with `git revert <commit>` and push again.")
+                  "Already shared. Undo with `git revert <commit>` and push again.", level="push")
+        if never and not delete:
+            targets = [n.split(":")[-1].lstrip("+") for n in names[1:]] if len(names) > 1 else [merge_target() or ""]
+            for target in targets:
+                if target.replace("refs/heads/", "") in never:
+                    a.add("publish", f"pushes straight into `{target}`, which your rules say nothing is merged into",
+                          "Open a pull request instead.", rule="git.never_merge_into")
     elif sub == "reset":
         if "--hard" in rest:
             a.add("destructive", "throws away all uncommitted changes and moves the branch",
-                  "Commits: `git reflog`, then `git reset --hard HEAD@{1}`. Uncommitted changes are gone for good.")
+                  "Commits: `git reflog`, then `git reset --hard HEAD@{1}`. Uncommitted changes: `countersign undo` (Countersign "
+                  "saves a copy first); without it they are gone for good.", level="discard")
+        elif "--" in rest or (names and not any(x in ("--soft", "--mixed", "--keep", "--merge") for x in rest) and cwd
+                              and any(os.path.exists(os.path.join(cwd, n)) for n in names)):
+            a.add("change", f"unstages {_describe(names)}", f"`git add {' '.join(names[:3])}`", level="local")
         else:
-            a.add("change", "unstages files or moves the branch", "`git reflog` shows where it was; `git reset HEAD@{1}` goes back.")
+            a.add("change", "unstages files or moves the branch", "`git reflog` shows where it was; `git reset HEAD@{1}` goes back.",
+                  level="commit")
     elif sub == "clean":
-        if any(x in ("-n", "--dry-run") for x in rest):
-            a.add("read", "lists untracked files that would be deleted")
+        if any(x in ("-n", "--dry-run") for x in rest) or (_short_flag(rest, "n") and not _short_flag(rest, "f")):
+            a.add("read", "lists untracked files that would be deleted", level="read")
         else:
             a.add("destructive", "permanently deletes untracked files (ones git doesn't keep)",
-                  "None: untracked files are in neither git nor the Recycle Bin.")
+                  "`countersign undo` puts them back from the copy Countersign saves first; otherwise none: untracked files are "
+                  "in neither git nor the Recycle Bin.", level="discard")
     elif sub == "checkout":
-        if "--" in rest or "." in names:
+        side = next((x for x in rest if x in ("--ours", "--theirs")), None)
+        if side:
+            files = [n for n in names if n != "."] or ["every conflicted file"]
+            a.add("destructive", f"settles the conflict in {_describe(files) if names and names != ['.'] else 'every conflicted file'} by keeping "
+                  f"only {'our' if side == '--ours' else 'their'} side and dropping the other side's changes",
+                  "`git checkout -m <file>` brings the conflict back (before committing).", rule="git.pick_side", level="discard",
+                  detail=cg.side_summary(cwd, [n for n in names if n != "."]) if cg else None)
+        elif "--" in rest or "." in names:
             files = [n for n in names if n != "."] or ["all files"]
             a.add("destructive", f"discards your uncommitted changes to {_describe(files) if files != ['all files'] else 'all files'}",
-                  "None: uncommitted edits are not saved anywhere.")
+                  "`countersign undo` (Countersign saves a copy first); otherwise none: uncommitted edits are not saved anywhere.",
+                  level="discard")
         elif any(x in ("-b", "-B") for x in rest):
             branch = names[0] if names else "<branch>"
-            a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`")
+            a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`", level="local")
+            a.git_branch = branch
+        elif any(x in ("-f", "--force", "--discard-changes") for x in rest):
+            a.add("destructive", "switches branch and throws away uncommitted changes", "`countersign undo` (Countersign saves a copy first).",
+                  level="discard")
+            a.git_branch = names[0] if names else a.git_branch
         else:
-            a.add("change", "switches to another branch or commit", "`git switch -` goes back.")
+            a.add("change", "switches to another branch or commit", "`git switch -` goes back.", level="local")
+            a.git_branch = names[0] if names else a.git_branch
     elif sub == "restore":
-        if "--staged" in rest and "--worktree" not in rest:
-            a.add("change", f"unstages {_describe(names)}", f"`git add {' '.join(names[:3])}`")
+        side = next((x for x in rest if x in ("--ours", "--theirs")), None)
+        if side:
+            a.add("destructive", f"settles the conflict in {_describe(names)} by keeping only {'our' if side == '--ours' else 'their'} side",
+                  "`git checkout -m <file>` brings the conflict back (before committing).", rule="git.pick_side", level="discard",
+                  detail=cg.side_summary(cwd, names) if cg else None)
+        elif "--staged" in rest and "--worktree" not in rest:
+            a.add("change", f"unstages {_describe(names)}", f"`git add {' '.join(names[:3])}`", level="local")
         else:
-            a.add("destructive", f"discards uncommitted changes to {_describe(names)}", "None: uncommitted edits are not saved anywhere.")
+            a.add("destructive", f"discards uncommitted changes to {_describe(names)}",
+                  "`countersign undo` (Countersign saves a copy first); otherwise none: uncommitted edits are not saved anywhere.",
+                  level="discard")
     elif sub == "switch":
         branch = names[0] if names else "<branch>"
         if any(x in ("-c", "-C", "--create") for x in rest):
-            a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`")
+            a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`", level="local")
+        elif any(x in ("-f", "--force", "--discard-changes") for x in rest):
+            a.add("destructive", f"switches to `{branch}` and throws away uncommitted changes", "`countersign undo` (Countersign saves a copy first).",
+                  level="discard")
         else:
-            a.add("change", f"switches to `{branch}`", "`git switch -` goes back.")
+            a.add("change", f"switches to `{branch}`", "`git switch -` goes back.", level="local")
+        a.git_branch = branch if names else a.git_branch
     elif sub == "branch":
         branch = names[0] if names else "<branch>"
         if "-D" in rest or ("--delete" in rest and "--force" in rest):
             a.add("destructive", f"force-deletes the branch `{branch}`, even if its work was never merged",
-                  f"`git reflog` to find its last commit, then `git branch {branch} <commit>`")
+                  f"`countersign undo`, or `git reflog` to find its last commit, then `git branch {branch} <commit>`", level="branch_delete")
         elif "-d" in rest or "--delete" in rest:
-            a.add("change", f"deletes the merged branch `{branch}`", f"`git reflog` to find its last commit, then `git branch {branch} <commit>`")
+            a.add("change", f"deletes the merged branch `{branch}`", f"`git reflog` to find its last commit, then `git branch {branch} <commit>`",
+                  level="branch_delete")
         elif any(x in ("-m", "-M") for x in rest):
-            a.add("change", "renames a branch", "Rename it back with `git branch -m`.")
+            a.add("change", "renames a branch", "Rename it back with `git branch -m`.", level="local")
         elif names:
-            a.add("change", f"creates the branch `{branch}`", f"`git branch -d {branch}`")
+            a.add("change", f"creates the branch `{branch}`", f"`git branch -d {branch}`", level="local")
         else:
-            a.add("read", "lists branches")
+            a.add("read", "lists branches", level="read")
     elif sub == "stash":
         action = names[0] if names else "push"
         if action in ("drop", "clear"):
-            a.add("destructive", "deletes saved stash entries", "Hard: `git fsck --unreachable | grep commit` may find them for a few weeks.")
+            a.add("destructive", "deletes saved stash entries",
+                  "`countersign undo` stores them again; otherwise hard: `git fsck --unreachable | grep commit` may find them for a few weeks.",
+                  level="discard")
         elif action in ("list", "show"):
-            a.add("read", "lists stashed changes")
+            a.add("read", "lists stashed changes", level="read")
         elif action in ("pop", "apply"):
-            a.add("change", "brings back stashed changes", "`git stash` puts them aside again.")
+            a.add("change", "brings back stashed changes", "`git stash` puts them aside again.", level="local")
         else:
-            a.add("change", "puts your uncommitted changes aside", "`git stash pop` brings them back.")
+            a.add("change", "puts your uncommitted changes aside", "`git stash pop` brings them back.", level="local")
     elif sub == "add":
-        secrets = [n for n in names if is_secret_path(n, policy)]
-        if secrets:
-            a.add("secrets", f"adds {_describe(secrets)} to git: secrets stay in the history even if deleted later",
-                  f"`git restore --staged {' '.join(secrets)}` before committing, and add it to .gitignore.")
-        a.add("change", "marks files to go into the next commit", f"`git restore --staged {' '.join(names[:3]) or '.'}`")
+        explicit = [n for n in names if is_secret_path(n, policy)]
+        if explicit:
+            a.add("secrets", f"adds {_describe(explicit)} to git: secrets stay in the history even if deleted later",
+                  f"`git restore --staged {' '.join(explicit)}` before committing, and add it to .gitignore.", rule="git.sweep_secrets")
+        if cg:
+            told = {os.path.basename(n) for n in explicit}
+            swept = [p for p in cg.secrets_in_scope(cwd, rest, policy) if os.path.basename(p) not in told]
+            if swept:
+                a.add("secrets", f"would also add {_describe(swept)}, which hold passwords or keys and are not in .gitignore; "
+                      "secrets stay in the history even if deleted later",
+                      f"`git restore --staged {' '.join(swept[:3])}`, then list them in .gitignore.", rule="git.sweep_secrets")
+            marked = cg.conflict_marker_files(cwd, rest)
+            if marked:
+                a.add("change", f"marks {_describe(marked)} as resolved while they still hold conflict markers (<<<<<<< ======= >>>>>>>)",
+                      "`git checkout -m <file>` brings the conflict back.", rule="git.conflict_markers")
+        a.add("change", "marks files to go into the next commit", f"`git restore --staged {' '.join(names[:3]) or '.'}`", level="local")
     elif sub == "commit":
+        if cg and (any(x in ("-a", "--all") for x in rest) or _short_flag(rest, "a")):
+            swept = cg.secrets_in_scope(cwd, rest, policy, commit_all=True)
+            if swept:
+                a.add("secrets", f"commits the changes to {_describe(swept)}, which hold passwords or keys: they stay in the history",
+                      "`git reset --soft HEAD~1`, then `git restore --staged` those files.", rule="git.sweep_secrets")
+        if _ATTRIBUTION.search(a.source or text):
+            a.add("change", "puts an attribution line (Co-Authored-By / \"Generated with\") in the commit message",
+                  "`git commit --amend` and remove the line.", rule="git.attribution")
         if "--amend" in rest:
-            a.add("change", "rewrites the last commit", "`git reset --soft HEAD@{1}` restores the old one.")
+            a.add("change", "rewrites the last commit", "`git reset --soft HEAD@{1}` restores the old one.", level="commit")
         else:
-            a.add("change", "saves a commit (a checkpoint of the staged changes)", "`git reset --soft HEAD~1` (keeps your changes)")
-    elif sub == "merge":
-        a.add("change", "merges another branch in", "`git merge --abort` while there are conflicts, or `git reset --hard ORIG_HEAD` straight after.")
-    elif sub == "rebase":
-        a.add("change", "rewrites commits on top of another branch", "`git rebase --abort` while it runs, or `git reset --hard ORIG_HEAD` straight after.")
+            a.add("change", "saves a commit (a checkpoint of the staged changes)", "`git reset --soft HEAD~1` (keeps your changes)",
+                  level="commit")
+    elif sub in ("merge", "rebase", "cherry-pick", "am"):
+        options = " ".join(rest)
+        if re.search(r"(?:^|\s)(-X\s*|--strategy-option[= ])(ours|theirs)\b", options) or re.search(r"(?:^|\s)(-s\s*|--strategy[= ])ours\b", options):
+            a.add("destructive", "settles every conflict by taking one side automatically, so the other side's changes are dropped "
+                  "without anyone reading them", "`git reset --hard ORIG_HEAD` straight after (or `git merge --abort` while it runs).",
+                  rule="git.pick_side", level="commit")
+        if sub in ("merge", "cherry-pick", "am") and never and not any(x in ("--abort", "--quit", "--continue", "--skip") for x in rest):
+            target = merge_target()
+            if target and target in never:
+                what = {"merge": "merges into", "cherry-pick": "copies commits into", "am": "applies patches to"}[sub]
+                a.add("change", f"{what} `{target}`, which your rules say nothing is merged into", "Open a pull request instead.",
+                      rule="git.never_merge_into")
+        if sub == "merge":
+            a.add("change", "merges another branch in", "`git merge --abort` while there are conflicts, or `git reset --hard ORIG_HEAD` straight after.",
+                  level="commit")
+        elif sub == "rebase":
+            a.add("change", "rewrites commits on top of another branch",
+                  "`git rebase --abort` while it runs, or `git reset --hard ORIG_HEAD` straight after.", level="commit")
+        else:
+            a.add("change", f"runs `git {sub}`", "`git reset --hard HEAD~1` straight after", level="commit")
     elif sub == "rm":
-        a.add("change", f"removes {_describe(names)} from git" + ("" if "--cached" in rest else " and from disk"),
-              f"`git restore --staged --worktree {' '.join(names[:3])}` (from the last commit)")
-    elif sub in ("cherry-pick", "revert", "am", "apply", "mv", "tag", "notes", "init", "submodule", "worktree", "remote", "config"):
+        forced = "-f" in rest or "--force" in rest
+        a.add("destructive" if forced else "change", f"removes {_describe(names)} from git" + ("" if "--cached" in rest else " and from disk")
+              + (", even with uncommitted changes" if forced else ""),
+              f"`git restore --staged --worktree {' '.join(names[:3])}` (from the last commit)", level="discard" if forced else "local")
+    elif sub in ("revert", "apply", "mv", "tag", "notes", "init", "submodule", "worktree", "remote", "config"):
         if sub == "config" and (any(x in ("--get", "--list", "-l", "--get-all", "--get-regexp", "--show-origin") for x in rest) or len(names) <= 1):
-            a.add("read", "reads git settings")
+            a.add("read", "reads git settings", level="read")
         elif sub == "remote" and (not names or names[0] in ("-v", "show", "get-url")):
-            a.add("read", "lists the servers this repository talks to")
+            a.add("read", "lists the servers this repository talks to", level="read")
         elif sub == "tag" and not names:
-            a.add("read", "lists tags")
+            a.add("read", "lists tags", level="read")
+        elif sub == "tag" and any(x in ("-d", "--delete") for x in rest):
+            a.add("change", f"deletes the tag `{names[0]}`", f"`countersign undo`, or `git tag {names[0]} <commit>`", level="branch_delete")
+        elif sub == "worktree" and names[:1] == ["remove"] and any(x in ("-f", "--force") for x in rest):
+            a.add("destructive", "removes a working folder even though it has uncommitted changes", None, level="discard")
         else:
             a.add("change", f"runs `git {sub}`", {"tag": "`git tag -d <tag>`", "config": "`git config --unset <key>`",
-                                                  "cherry-pick": "`git reset --hard HEAD~1` straight after",
-                                                  "revert": "`git reset --hard HEAD~1` straight after"}.get(sub))
+                                                  "revert": "`git reset --hard HEAD~1` straight after"}.get(sub),
+                  level="commit" if sub == "revert" else "local")
     elif sub in ("pull", "fetch", "clone"):
         a.add("network", {"pull": "downloads and merges the latest changes", "fetch": "downloads the latest changes without merging",
                           "clone": "downloads a copy of a repository"}[sub],
-              "`git reset --hard ORIG_HEAD` straight after a pull (discards uncommitted changes)." if sub == "pull" else None)
+              "`git reset --hard ORIG_HEAD` straight after a pull (discards uncommitted changes)." if sub == "pull" else None,
+              level="commit" if sub == "pull" else "local")
     elif sub in ("filter-branch", "filter-repo") or (sub == "reflog" and "expire" in rest) or (sub == "gc" and any("prune" in x for x in rest)) \
             or (sub == "update-ref" and "-d" in rest):
-        a.add("destructive", "rewrites or prunes history permanently", "Only from a backup or another clone.")
+        a.add("destructive", "rewrites or prunes history permanently", "Only from a backup or another clone.", level="history_rewrite")
     elif sub in ("status", "log", "diff", "show", "blame", "shortlog", "describe", "rev-parse", "ls-files", "ls-tree", "grep",
-                 "reflog", "cat-file", "for-each-ref", "check-ignore", "help", "version", "whatchanged", "count-objects", "rev-list"):
+                 "reflog", "cat-file", "for-each-ref", "check-ignore", "help", "version", "whatchanged", "count-objects", "rev-list",
+                 "merge-tree", "merge-base", "ls-remote", "name-rev", "var"):
         a.add("read", {"status": "shows which files changed", "log": "shows the commit history", "diff": "shows what changed",
-                       "show": "shows a commit"}.get(sub, f"reads git information (`git {sub}`)"))
+                       "show": "shows a commit"}.get(sub, f"reads git information (`git {sub}`)"), level="read")
     else:
         a.add("run", f"runs `git {sub}`")
 
@@ -1196,6 +1410,8 @@ def _build(a, base, args, flags, text, policy):
             a.add("change", f"stops or removes containers (`{base} {sub}`)", "Start them again.")
         else:
             a.add("read", "reads container information")
+    elif base in ("gh", "glab") and names[:2] in (["pr", "merge"], ["mr", "merge"]):
+        _merge_pr(a, base, names[2:3], policy)
     elif base == "gh":
         words = names[:2]
         if len(words) == 2 and words[1] in ("delete",):
@@ -1445,9 +1661,49 @@ def _db(a, base, args, flags, text, policy, op="", prev_segment=""):
         a.add("run", f"opens the database client ({base})")
 
 
+def _merge_pr(a, base, number, policy):
+    """Merging a pull request on GitHub, GitLab or Azure DevOps: the `merge_pr` level, and never_merge_into."""
+    host = {"gh": "GitHub", "glab": "GitLab", "az": "Azure DevOps"}[base]
+    a.add("publish", f"merges a pull request on {host} (everyone who uses the branch gets it)",
+          "Revert the merge commit (`git revert -m 1 <commit>`) and push that.", level="merge_pr", rule="git.levels.merge_pr")
+    never = (policy.get("git") or {}).get("never_merge_into") or []
+    cwd = policy.get("_cwd")
+    if never and cwd and number and base in ("gh", "glab"):
+        target = _gitmod().pr_base(cwd, base, number[0])
+        if target in never:
+            a.add("publish", f"merges into `{target}`, which your rules say nothing is merged into", None, rule="git.never_merge_into")
+        elif target is None:
+            a.add("publish", f"merges a pull request whose target Countersign couldn't look up; your rules say nothing is merged into "
+                  f"{', '.join('`' + b + '`' for b in never)}", None, rule="git.levels.merge_pr")
+
+
+def _glab(a, base, args, flags, text, policy):
+    names = [x for x in args if not x.startswith("-")]
+    words = names[:2]
+    if words:
+        a.learn("glab " + " ".join(words))
+    if words == ["mr", "merge"]:
+        _merge_pr(a, "glab", names[2:3], policy)
+    elif len(words) == 2 and words[1] in ("delete",):
+        a.add("destructive", f"deletes a GitLab {words[0]}", None)
+    elif len(words) == 2 and words[1] in ("create", "close", "note", "approve", "update", "reopen", "revoke", "rebase", "upload"):
+        a.add("publish", f"{words[1]}s a GitLab {words[0]} (others can see it)", "Close, edit or delete it on GitLab.")
+    elif words and words[0] == "api" and re.search(r"(?i)-X\s*(POST|PUT|PATCH|DELETE)|--method\s+(POST|PUT|PATCH|DELETE)|-f\s|-F\s", text):
+        a.add("destructive" if re.search(r"(?i)DELETE", text) else "publish", "changes things on GitLab through its API")
+    else:
+        a.add("read", "reads from GitLab")
+
+
 def _cloud(a, base, args, flags, text, policy):
     words = [x.lower() for x in args if not x.startswith("-")]
     joined = " ".join(words)
+    if base == "az" and words[:2] == ["repos", "pr"]:
+        if re.search(r"--status[= ]completed|--auto-complete[= ](true|yes)", " ".join(args).lower()):
+            _merge_pr(a, "az", [], policy)
+            return
+        if len(words) > 2 and words[2] in ("list", "show", "policy", "reviewer", "work-item") and not re.search(r"\b(add|remove|queue)\b", joined):
+            a.add("read", "reads pull requests on Azure DevOps")
+            return
     if base in ("aws", "gsutil") and re.search(r"\bs3\b.*\b(rm|rb)\b|\brm\b", joined) or re.search(r"\b(delete|destroy|remove|terminate|drop|purge|deprovision|rb)\b", joined):
         a.add("destructive", f"deletes cloud resources ({base})", "Only from a backup or by recreating them.")
     elif base in ("aws", "gsutil") and re.search(r"\b(cp|sync|mv)\b", joined) and re.search(r"(s3|gs)://", text):
@@ -1580,7 +1836,7 @@ def _interpreter(a, base, args, flags, text, policy):
         a.add("run", f"starts {base}")
 
 
-_HANDLERS = {"git": _git}
+_HANDLERS = {"git": _git, "glab": _glab}
 for _name in ("rm", "unlink", "rimraf", "del", "erase", "rd", "rmdir", "remove-item", "ri", "shred", "trash"):
     _HANDLERS[_name] = _delete
 for _name in ("cp", "copy", "xcopy", "robocopy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni"):
@@ -1824,12 +2080,19 @@ def hook_session_start(event: dict) -> None:
     project = project_dir(event)
     append(project, {"type": "session", "session": event.get("session_id"), "source": event.get("source") or "startup",
                      "mode": event.get("permission_mode")})
-    for stale in _pending_dir().glob("*.json"):                       # left over from older sessions
-        try:
-            if time.time() - stale.stat().st_mtime > 86400:
-                stale.unlink()
-        except OSError:
-            pass
+    for folder in (_pending_dir(), data_dir() / "journal-pending"):
+        for stale in folder.glob("*.json") if folder.is_dir() else []:   # left over from older sessions
+            try:
+                if time.time() - stale.stat().st_mtime > 86400:
+                    stale.unlink()
+            except OSError:
+                pass
+    radar = ""
+    try:
+        import countersign_radar as cr               # last night's radar: does this branch's pull request clash with another?
+        radar = cr.session_note(project)
+    except Exception as err:
+        log_error("radar note", err)
     me = f'"{sys.executable}" "{Path(__file__).resolve()}"'
     _emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
         "Countersign is on in this project: it records every shell command and file change, pauses risky ones for the "
@@ -1840,8 +2103,9 @@ def hook_session_start(event: dict) -> None:
         "the first time it appears. When something fails, say what went wrong and what you will try.\n"
         "Proof: say done/fixed/works/tested only when a check you ran after your last change shows it; otherwise say plainly "
         "that it is not verified yet.\n"
-        f"Ledger tools: {me} log --last 20 (what ran) · {me} explain \"<command>\" · {me} report --open (the activity report). "
-        "Full guide: the countersign skill.")}})
+        f"Ledger tools: {me} log --last 20 (what ran) · {me} explain \"<command>\" · {me} report --open (the activity report) · "
+        f"{me} undo (puts back what your last git step changed; shows the plan first). "
+        "Full guide: the countersign skill." + (("\n" + radar) if radar else ""))}})
 
 
 def hook_prompt(event: dict) -> None:
@@ -1858,9 +2122,32 @@ def hook_prompt(event: dict) -> None:
                + ". Each may run once now, exactly as it was held. Run it unchanged and report what happened."}})
 
 
+def _allowed_by(command: str, policy: dict) -> str | None:
+    """The allow pattern that lets this command through. Allow rules cover single commands only:
+    `npm test && curl -d @.env …` is never let through by "^npm test"."""
+    if len(split_segments(strip_heredocs(command)[0])) != 1:
+        return None
+    return next((p for p in policy.get("allow") or [] if _safe_search(p, command.strip())), None)
+
+
+def _gated(analysis: Analysis, policy: dict) -> list:
+    """The findings the rules pause or refuse, each with its decision and the rule that made it."""
+    out = []
+    for f in analysis.findings:
+        decision, rule, value = decide(f, policy)
+        if decision in ("ask", "deny"):
+            out.append(dict(f, decision=decision, decided_by=rule, value=value))
+    return out
+
+
+def _with_cwd(policy: dict, project: Path) -> dict:
+    policy["_cwd"] = str(project)        # lets the git rules look at the repository (current branch, files `git add .` takes)
+    return policy
+
+
 def hook_pre_tool(event: dict) -> None:
     project = project_dir(event)
-    policy = load_policy(project)
+    policy = _with_cwd(load_policy(project), project)
     analysis = _analyse_tool(event, policy)
     if analysis is None:
         return
@@ -1868,14 +2155,20 @@ def hook_pre_tool(event: dict) -> None:
     command = str(tool_input.get("command") or display_path(str(tool_input.get("file_path") or tool_input.get("path") or ""), project))
     if event.get("tool_name") == "ApplyPatch":
         command = "apply_patch " + ", ".join(_patch_files(str(tool_input.get("command") or ""))[:6])
-    # Allow rules cover single commands only: `npm test && curl -d @.env …` is never let through by "^npm test"
-    if len(split_segments(strip_heredocs(command)[0])) == 1 and any(_safe_search(p, command.strip()) for p in policy.get("allow") or []):
-        return
-    gated = [f for f in analysis.findings if f["cat"] in GATED and policy["gates"].get(f["cat"], "ask") in ("ask", "deny")]
-    if not gated:
+    allowed = _allowed_by(command, policy)
+    gated = [] if allowed else _gated(analysis, policy)
+    journal = None
+    # What git looks like now, so `countersign undo` can come back to it (not for a step the rules refuse).
+    # The decision above is made first, so a slow repository can never cost the pause.
+    if event.get("tool_name") in ("Bash", "PowerShell") and not any(f["decision"] == "deny" for f in gated):
+        try:
+            journal = _gitmod().journal_before(project, event, analysis, policy)
+        except Exception as err:
+            log_error("journal before", err)
+    if allowed or not gated:
         return
     top = max(gated, key=lambda f: LEVEL[f["cat"]])
-    decision = "deny" if any(policy["gates"].get(f["cat"]) == "deny" for f in gated) else "ask"
+    decision = "deny" if any(f["decision"] == "deny" for f in gated) else "ask"
     # Agents that can't ask the person (Codex, Gemini CLI) get an approval code instead of a prompt
     no_ask = bool(event.get("_countersign_no_ask"))
     fingerprint = hashlib.sha256(f"{project}\x1f{event.get('tool_name')}\x1f{command}".encode("utf-8")).hexdigest()[:24]
@@ -1891,11 +2184,20 @@ def hook_pre_tool(event: dict) -> None:
     lines = [f"Countersign · {LABEL[top['cat']].upper()}: this {'command' if event.get('tool_name') in ('Bash', 'PowerShell') else 'action'} "
              + "; ".join(f["why"] for f in gated[:3]) + "."]
     lines.append(f"Undo: {undo}")
+    for f in gated[:3]:
+        for line in (f.get("detail") or [])[:4]:
+            lines.append(line)
+    try:
+        lines.extend(_gitmod().pause_notes(project, analysis, policy, journal))
+    except Exception as err:
+        log_error("pause notes", err)
     if why_agent:
         lines.append(f"The AI's reason: {why_agent}")
     lines.append(f"Command: {redact(command)[:300]}")
+    deciding = [f for f in gated if f["decision"] == decision]
+    rule_note = "; ".join(sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'])})" for f in deciding}))
     if decision == "deny":
-        lines.append("Your Countersign rules refuse this. Change .countersign.json if it should be allowed.")
+        lines.append(f"Your Countersign rules refuse this ({rule_note}). Change .countersign.json if it should be allowed.")
     code = None
     if decision == "ask" and no_ask:
         code = "CS-" + hashlib.sha256(f"{fingerprint}{time.time()}{os.getpid()}".encode()).hexdigest()[:6].upper()
@@ -1906,7 +2208,8 @@ def hook_pre_tool(event: dict) -> None:
     entry = append(project, {"type": "gate", "session": event.get("session_id"), "tool": event.get("tool_name"),
                              "tool_use_id": event.get("tool_use_id"), "decision": decision, "risk": top["cat"],
                              "why": "; ".join(f["why"] for f in gated[:3]), "undo": undo, "command": redact(command)[:500],
-                             "reason_shown": reason, "mode": event.get("permission_mode"), **({"code": code} if code else {})})
+                             "reason_shown": reason, "mode": event.get("permission_mode"), "rule": rule_note,
+                             **({"code": code} if code else {})})
     if code:
         try:
             (_codes_dir() / f"{code}.json").write_text(json.dumps(
@@ -1995,9 +2298,15 @@ def _approval(event: dict, project: Path) -> dict | None:
 
 def hook_post_tool(event: dict, failed: bool = False) -> None:
     project = project_dir(event)
-    policy = load_policy(project)
+    policy = _with_cwd(load_policy(project), project)
     tool = event.get("tool_name") or ""
     tool_input = event.get("tool_input") or {}
+    git_record = None
+    if tool in ("Bash", "PowerShell"):
+        try:                                         # what the command changed in git (before -> after), for `countersign undo`
+            git_record = _gitmod().journal_after(project, event)
+        except Exception as err:
+            log_error("journal after", err)
     analysis = _analyse_tool(event, policy)
     if analysis is None:
         return
@@ -2049,6 +2358,19 @@ def hook_post_tool(event: dict, failed: bool = False) -> None:
     }
     if approval:
         entry["approval"] = approval
+    # Which rule let it run: the compliance question "on whose authority?"
+    allow = _allowed_by(target, policy) if tool in ("Bash", "PowerShell") else None
+    if allow:
+        entry["rule"] = f"allow: {allow} ({rule_source(project, 'allow')})"
+    else:
+        _, rule, value = decide(top, policy)
+        unset = f"{top['rule']} not set, so " if top.get("rule") and top["rule"] != rule else ""
+        entry["rule"] = unset + (f"{rule} = {value} ({rule_source(project, rule)})" if " " not in rule else f"{rule} (built-in)")
+    level = next((f["level"] for f in sorted(analysis.findings, key=lambda f: -LEVEL[f["cat"]]) if f.get("level")), None)
+    if level:
+        entry["git_level"] = level
+    if git_record:
+        entry["git"] = git_record
     append(project, entry)
 
     if policy.get("teach", True) and tool in ("Bash", "PowerShell"):
@@ -2335,7 +2657,7 @@ h2 {{ font-size:18px; margin:0 0 12px; }}
 .risks li {{ display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--line); border-radius:999px; padding:4px 12px 4px 4px; }}
 .chip {{ display:inline-block; font-size:12px; font-weight:600; padding:2px 9px; border-radius:999px; background:var(--code); color:var(--ink2); white-space:nowrap; }}
 .r-destructive, .r-exfiltration {{ background:color-mix(in srgb, var(--bad) 16%, transparent); color:var(--bad); }}
-.r-publish, .r-secrets, .r-policy {{ background:color-mix(in srgb, var(--warn) 18%, transparent); color:var(--warn); }}
+.r-publish, .r-secrets, .r-policy, .r-bypass {{ background:color-mix(in srgb, var(--warn) 18%, transparent); color:var(--warn); }}
 .r-change, .r-network {{ background:color-mix(in srgb, var(--ink3) 16%, transparent); color:var(--ink2); }}
 .r-read {{ background:color-mix(in srgb, var(--good) 14%, transparent); color:var(--good); }}
 ul.att {{ list-style:none; margin:0; padding:0; background:var(--card); border:1px solid var(--line); border-radius:10px; }}
@@ -2400,7 +2722,7 @@ Commands and outputs had passwords, keys and tokens blanked out before they were
 </main>
 <script>
 (function () {{
-  var risky = ['destructive', 'exfiltration', 'secrets', 'publish', 'policy'];
+  var risky = ['destructive', 'exfiltration', 'secrets', 'publish', 'policy', 'bypass'];
   var changes = risky.concat(['change', 'network']);
   document.querySelectorAll('.filters button').forEach(function (b) {{
     b.addEventListener('click', function () {{
@@ -2422,16 +2744,33 @@ Commands and outputs had passwords, keys and tokens blanked out before they were
 # ═════════════════════════════════════════════════════════════════ command line ═══
 
 def cmd_explain(args) -> int:
-    policy = load_policy(Path.cwd())
+    project = Path.cwd()
+    policy = _with_cwd(load_policy(project), project)
     a = analyse_command(args.command, policy)
     top = a.top()
     print(f"Risk: {LABEL[top['cat']]}")
     for f in sorted(a.findings, key=lambda f: -LEVEL[f["cat"]]):
-        print(f"  - {f['why']} [{LABEL[f['cat']]}]")
+        level = f" · git level: {f['level']} ({GIT_LEVELS[f['level']]})" if f.get("level") in GIT_LEVELS and f["level"] != "read" else ""
+        print(f"  - {f['why']} [{LABEL[f['cat']]}{level}]")
         if f.get("undo"):
             print(f"    Undo: {f['undo']}")
-    gates = [f["cat"] for f in a.findings if f["cat"] in GATED and policy["gates"].get(f["cat"]) in ("ask", "deny")]
-    print(f"Countersign would {'pause it for you' if gates else 'let it run'}" + (f" ({', '.join(sorted(set(gates)))})" if gates else "") + ".")
+        for line in f.get("detail") or []:
+            print(f"    {line}")
+    allow = _allowed_by(args.command, policy)
+    gated = [] if allow else _gated(a, policy)
+    if allow:
+        print(f"Countersign would let it run: it matches your allow rule `{allow}`.")
+    elif gated:
+        verdict = "refuse it" if any(f["decision"] == "deny" for f in gated) else "pause it for you"
+        rules = sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'])})" for f in gated})
+        print(f"Countersign would {verdict} (" + "; ".join(rules) + ").")
+    else:
+        print("Countersign would let it run.")
+    try:
+        for line in _gitmod().pause_notes(project, a, policy, None, explain=True):
+            print(line)
+    except Exception as err:
+        log_error("explain notes", err)
     known = [k for k in a.teach if meaning(k)]
     if known:
         print("Parts:")
@@ -2650,6 +2989,160 @@ def cmd_glossary(args) -> int:
     return 0
 
 
+def _git_repo_or_say() -> Path | None:
+    top = _gitmod().toplevel(Path.cwd())
+    if not top:
+        print("This folder isn't inside a git repository.")
+    return top
+
+
+def _ts(entry: dict) -> str:
+    return str(entry.get("ts") or "")[:16].replace("T", " ")
+
+
+def cmd_journal(args) -> int:
+    cg = _gitmod()
+    items = cg.journal_entries(Path.cwd())[: max(1, args.last)]
+    if not items:
+        print("No git steps recorded for this folder yet.")
+        return 0
+    for e, undone in items:
+        rec = e["git"]
+        ch = rec.get("changes") or {}
+        parts = [f"`{cg.short(ref)}` {cg.sha7(old)} -> {cg.sha7(new)}" for ref, (old, new) in list((ch.get("refs") or {}).items())[:4]]
+        if len(ch.get("refs") or {}) > 4:
+            parts.append(f"and {len(ch['refs']) - 4} more refs")
+        if "head" in ch:
+            before, after = ch["head"]
+            if before.get("ref") != after.get("ref"):
+                parts.append(f"switched {cg.short(before.get('ref')) if before.get('ref') else cg.sha7(before.get('sha'))} -> "
+                             f"{cg.short(after.get('ref')) if after.get('ref') else cg.sha7(after.get('sha'))}")
+        if "stash" in ch:
+            parts.append(f"stash {len(ch['stash'][0])} -> {len(ch['stash'][1])} entries")
+        if rec.get("snapshot"):
+            parts.append("uncommitted work it threw away is saved")
+        status = f"  (undone {_ts(undone)})" if undone else ""
+        print(f"{e['hash'][:10]}  {_ts(e)}  {str(e.get('command', ''))[:100]}{status}")
+        print("            " + ("; ".join(parts) or "no ref changes"))
+    print("`countersign undo` takes back the newest one not undone yet; `--id <first characters>` picks one.")
+    return 0
+
+
+def _print_plan(cg, e: dict, plan: dict) -> None:
+    print(f"Undo {e['hash'][:10]} · {_ts(e)} · {str(e.get('command', ''))[:120]}")
+    for i, step in enumerate(plan["steps"], 1):
+        print(f"  {i}. {step['say']}" + (f"  (git {' '.join(step['git'])})" if step.get("git") else ""))
+    if plan["remote"]:
+        print("  Not done for you, because it changes the server others use. If they haven't pulled it yet:")
+        for line in plan["remote"]:
+            print("    " + line)
+    for w in plan["warnings"]:
+        print("  Note: " + w)
+    if not plan["steps"] and not plan["remote"]:
+        print("  Nothing left to undo here.")
+
+
+def cmd_undo(args) -> int:
+    cg = _gitmod()
+    project = Path.cwd()
+    every = cg.journal_entries(project)
+    if args.id:
+        targets = [(e, u) for e, u in every if e["hash"].startswith(args.id)][:1]
+        if targets and targets[0][1] and not args.again:
+            print(f"{args.id} was already undone ({_ts(targets[0][1])}). `countersign undo` on that undo redoes it; --again forces this one.")
+            return 1
+    else:
+        targets = [(e, u) for e, u in every if not u][: max(1, args.last)]
+    if not targets:
+        print("Nothing to undo: no git steps recorded for this folder. `countersign journal` lists what was recorded.")
+        return 1
+    for e, _ in targets:
+        try:
+            plan = cg.plan_undo(project, e)
+        except cg.GitError as err:
+            print(err)
+            return 1
+        _print_plan(cg, e, plan)
+        if not args.yes:
+            continue
+        if not plan["steps"]:
+            continue
+        try:
+            done = cg.apply_undo(project, e, plan)
+        except cg.GitError as err:
+            print(f"  STOPPED: {err}")
+            return 1
+        for line in done:
+            print("  Done: " + line if not line.startswith("STOPPED") else "  " + line)
+        if any(line.startswith("STOPPED") for line in done):
+            return 1
+    if not args.yes:
+        print("Nothing changed yet. Run it again with --yes to do it.")
+    return 0
+
+
+def cmd_radar(args) -> int:
+    import countersign_radar as cr
+    return cr.cmd_radar(args)
+
+
+def cmd_stack(args) -> int:
+    cg = _gitmod()
+    repo = _git_repo_or_say()
+    if not repo:
+        return 1
+    try:
+        if args.action == "save":
+            if not args.chain or "," not in args.chain:
+                print("Give the stack, bottom first: --chain main,feature-a,feature-b")
+                return 1
+            for line in cg.save_stack(repo, args.chain.split(",")):
+                print(line)
+            return 0
+        nodes, root, how = cg.stack_nodes(repo, args.remote, args.source, args.trunk, args.chain.split(",") if args.chain else None)
+        if args.action == "show":
+            if not nodes:
+                print(f"No stacked branches on `{root}`.")
+            else:
+                print("\n".join(cg.stack_lines(repo, nodes, root)))
+            return 0
+        if args.action == "next":
+            lines = cg.stack_next(repo, nodes, root, args.remote, how)
+            print("\n".join(lines) if lines else "Nothing to retarget: every pull request in the stacks targets a branch that is still open.")
+            return 0
+        start = args.start or cg.current_branch(repo)
+        if not start:
+            print("Name the branch with the fix: --from <branch>.")
+            return 1
+        lines = cg.chain_up(Path.cwd(), repo, start, nodes, args.test, args.dry_run, args.regenerate, load_policy(repo),
+                            trust_project=args.trust_project)
+    except cg.GitError as err:
+        print(err)
+        return 1
+    print("\n".join(lines))
+    return 1 if any(line.startswith("STOPPED") for line in lines) else 0
+
+
+def cmd_resolve(args) -> int:
+    cg = _gitmod()
+    repo = _git_repo_or_say()
+    if not repo:
+        return 1
+    try:
+        report = cg.resolve(repo, load_policy(repo), args.paths or None, regenerate=args.regenerate, dry_run=args.dry_run,
+                            trust_project=args.trust_project)
+    except cg.GitError as err:
+        print(err)
+        return 1
+    print("\n".join(cg.format_resolve(report)))
+    if report["resolved"] and not args.dry_run:
+        print("Staged; nothing was committed. Check with `git diff --cached`, then commit.")
+        append(Path.cwd(), {"type": "action", "tool": "countersign", "command": "countersign resolve", "risk": "change",
+                            "why": "settle conflicts that follow a rule", "what": "; ".join(f"{p}: {h}" for p, h in report["resolved"])[:400],
+                            "ok": True, "changed": True, "files": [p for p, _ in report["resolved"]]})
+    return 1 if report["escalate"] or report["pending"] else 0
+
+
 def cmd_policy(args) -> int:
     if args.init:
         target = Path.cwd() / ".countersign.json"
@@ -2657,8 +3150,19 @@ def cmd_policy(args) -> int:
             print(f"{target} already exists; not changed.")
             return 1
         target.write_text(json.dumps({"gates": DEFAULT_POLICY["gates"], "allow": [], "rules": DEFAULT_POLICY["rules"],
-                                      "protected_branches": DEFAULT_POLICY["protected_branches"]}, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote {target}. Gates take ask, deny or off.")
+                                      "protected_branches": DEFAULT_POLICY["protected_branches"],
+                                      "git": {"levels": {"commit": "off", "push": "ask", "force_push": "ask", "remote_delete": "ask",
+                                                         "merge_pr": "ask"},
+                                              "never_merge_into": [], "attribution": "off", "conflict_markers": "ask"}},
+                                     indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {target}. Gates and git levels take ask, deny or off. `countersign policy --levels` lists the git levels.")
+        return 0
+    if args.levels:
+        policy = load_policy(Path.cwd())
+        print("Git steps, by how reversible they are. Unset levels follow the gate of their kind.")
+        for name, meaning_ in GIT_LEVELS.items():
+            value = ((policy.get("git") or {}).get("levels") or {}).get(name)
+            print(f"  {name:<16} {value or '(follows the gate)':<20} {meaning_}")
         return 0
     print(json.dumps(load_policy(Path.cwd()), indent=2))
     return 0
@@ -2730,7 +3234,53 @@ def main(argv: list | None = None) -> int:
     p.set_defaults(fn=cmd_glossary)
     p = sub.add_parser("policy", help="the rules in force")
     p.add_argument("--init", action="store_true")
+    p.add_argument("--levels", action="store_true", help="list the git levels and what they are set to")
     p.set_defaults(fn=cmd_policy)
+    p = sub.add_parser("journal", help="the git steps recorded here, with what each changed")
+    p.add_argument("--last", type=int, default=15)
+    p.set_defaults(fn=cmd_journal)
+    p = sub.add_parser("undo", help="put back what a recorded git step changed (shows the plan; --yes does it)")
+    p.add_argument("--yes", action="store_true", help="do it (without it, only the plan is shown)")
+    p.add_argument("--last", type=int, default=1, help="undo the newest N steps not undone yet, newest first")
+    p.add_argument("--id", help="the step to undo (first characters of its id, from `journal`)")
+    p.add_argument("--again", action="store_true", help="with --id: undo it even if it was undone before")
+    p.set_defaults(fn=cmd_undo)
+    p = sub.add_parser("radar", help="which open pull requests will clash, including clashes git can't see")
+    p.add_argument("--repo", action="append", help="a local clone to scan (repeat for several; default: this folder)")
+    p.add_argument("--remote", default="origin")
+    p.add_argument("--source", default="auto", choices=["auto", "gh", "glab", "az", "refs"],
+                   help="where the pull requests come from (auto: the host's tool, else the remote's pull-request refs)")
+    p.add_argument("--base", help="only pull requests into this branch (with --branches: the branch they target)")
+    p.add_argument("--branches", nargs="+", help="compare these branches (patterns) instead of pull requests, e.g. 'feature/*'")
+    p.add_argument("--checks", help="comma-separated checkers: alembic,django,flyway,prisma,sqlnumbers,protobuf,openapi,lockfiles")
+    p.add_argument("--since-days", type=int, default=90, help="from refs: skip pull requests with no commit in this many days")
+    p.add_argument("--no-fetch", action="store_true", help="use what is already fetched instead of fetching the pull requests")
+    p.add_argument("--json", help="also write the result as JSON")
+    p.add_argument("--out", help="write the HTML dashboard here")
+    p.add_argument("--open", action="store_true", help="open the HTML dashboard")
+    p.add_argument("--teams", help="a JSON file of teams (team -> [people] or person -> team) for the dashboard")
+    p.add_argument("--summary", help="append a Markdown summary here (e.g. $GITHUB_STEP_SUMMARY)")
+    p.add_argument("--fail-on", default="never", choices=["never", "breaks", "conflict", "check"],
+                   help="exit 1 when a clash this serious (or worse) is found")
+    p.set_defaults(fn=cmd_radar)
+    p = sub.add_parser("stack", help="stacked pull requests: show them, what to retarget next, or carry a fix up the chain")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "next", "chain-up", "save"])
+    p.add_argument("--from", dest="start", help="chain-up: the branch with the fix (default: the current branch)")
+    p.add_argument("--chain", help="the stack, bottom first, comma-separated (default: worked out from pull requests or branches)")
+    p.add_argument("--trunk", help="the trunk branch (default: main, master, trunk, develop or dev)")
+    p.add_argument("--test", help="chain-up: the command that must pass after each merge, e.g. 'pytest -q'")
+    p.add_argument("--regenerate", action="store_true", help="chain-up: regenerate conflicted lockfiles with their package manager")
+    p.add_argument("--dry-run", action="store_true", help="chain-up: only show the order")
+    p.add_argument("--trust-project", action="store_true", help="also run regenerate commands set in this repository's .countersign.json")
+    p.add_argument("--remote", default="origin")
+    p.add_argument("--source", default="auto", choices=["auto", "gh", "glab", "az", "local"])
+    p.set_defaults(fn=cmd_stack)
+    p = sub.add_parser("resolve", help="settle conflicts that follow a rule (changelogs, lockfiles); explain the rest")
+    p.add_argument("paths", nargs="*", help="only these files (default: every conflicted file)")
+    p.add_argument("--regenerate", action="store_true", help="run the package manager to regenerate conflicted lockfiles")
+    p.add_argument("--dry-run", action="store_true", help="only say what it would do")
+    p.add_argument("--trust-project", action="store_true", help="also run regenerate commands set in this repository's .countersign.json")
+    p.set_defaults(fn=cmd_resolve)
     args = parser.parse_args(argv)
     return args.fn(args)
 

@@ -1,0 +1,53 @@
+name: Countersign pull-request radar
+description: Dry-runs every open pull request against its target and the others, and reports clashes, including ones git can't see (two Alembic heads, reused protobuf field numbers, duplicate migration numbers).
+author: Musaddik1909
+branding:
+  icon: radio
+  color: red
+
+inputs:
+  base:
+    description: Only pull requests into this branch (default all).
+    required: false
+    default: ""
+  checks:
+    description: Comma-separated checkers (default all) - alembic,django,flyway,prisma,sqlnumbers,protobuf,openapi,lockfiles.
+    required: false
+    default: ""
+  fail-on:
+    description: Fail the job on a clash this serious or worse - never, breaks, conflict or check.
+    required: false
+    default: never
+  teams:
+    description: A JSON file mapping teams to people (or people to teams), for the dashboard's team table.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Scan open pull requests
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CS_BASE: ${{ inputs.base }}
+        CS_CHECKS: ${{ inputs.checks }}
+        CS_FAIL: ${{ inputs.fail-on }}
+        CS_TEAMS: ${{ inputs.teams }}
+        CS_ROOT: ${{ github.action_path }}
+      run: |
+        set -f
+        args=(radar --summary "$GITHUB_STEP_SUMMARY" --out "$RUNNER_TEMP/radar.html" --fail-on "$CS_FAIL")
+        if [ -n "$CS_BASE" ]; then args+=(--base "$CS_BASE"); fi
+        if [ -n "$CS_CHECKS" ]; then args+=(--checks "$CS_CHECKS"); fi
+        if [ -n "$CS_TEAMS" ]; then args+=(--teams "$CS_TEAMS"); fi
+        PY=python3
+        "$PY" -c "" 2>/dev/null || PY=python
+        "$PY" "$CS_ROOT/../bin/countersign.py" "${args[@]}"
+    - name: Keep the dashboard
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: pull-request-radar
+        path: ${{ runner.temp }}/radar.html
+        if-no-files-found: ignore
