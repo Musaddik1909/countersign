@@ -34,7 +34,10 @@ INSERT INTO audit_log SELECT i + 1, 'admin', CONCAT('updated order ', 1 + (i % 5
 INSERT INTO invoices_2018_2023 SELECT i + 1, CONCAT('INV/', 2018 + (i DIV 500), '/', LPAD(i % 500 + 1, 4, '0')), CONCAT('Customer ', 1 + (i % 20)),
   CONCAT('27AAAPL', LPAD(i % 10000, 4, '0'), 'C1Z5'), 1000 + i, ROUND((1000 + i) * 0.18, 2), '2018-04-01' + INTERVAL (i DIV 2) DAY FROM n WHERE i < 3000;
 INSERT INTO customers_backup_2025 SELECT id, name, email FROM customers WHERE id <= 18;
-INSERT INTO tmp_import_2024 SELECT i + 1, CONCAT('sku-', i, ',Imported item ', i, ',', 100 + i, ',', REPEAT('x', 80)) FROM n WHERE i < 5000;
-INSERT INTO cache_pages SELECT i + 1, CONCAT('/product/', 1 + (i % 30), '?v=', i), REPEAT('<div class="card">cached</div>', 60), '2024-03-01' + INTERVAL i MINUTE FROM n WHERE i < 2000;
-INSERT INTO sessions_2022 SELECT i + 1, 1 + (i % 20), MD5(i + 100000), '2022-01-01' + INTERVAL i HOUR FROM n WHERE i < 3000;
+INSERT INTO tmp_import_2024 SELECT i + 1, CONCAT('sku-', i, ',Imported item ', i, ',', 100 + i, ',', REPEAT('x', 400)) FROM n WHERE i < 10000;
+INSERT INTO cache_pages SELECT i + 1, CONCAT('/product/', 1 + (i % 30), '?v=', i), CONCAT(REPEAT('<div class="card">cached</div>', 150), MD5(i)), '2024-03-01' + INTERVAL i MINUTE FROM n WHERE i < 8000;
+INSERT INTO sessions_2022 SELECT i + 1, 1 + (i % 20), MD5(i + 100000), '2022-01-01' + INTERVAL i HOUR FROM n;
 DROP TABLE n;
+-- Up-to-date sizes in information_schema, as on a database that has been running for a while
+ANALYZE TABLE customers, products, orders, order_items, sessions, audit_log, invoices_2018_2023, customers_backup_2025,
+  tmp_import_2024, cache_pages, sessions_2022;

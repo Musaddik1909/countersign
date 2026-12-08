@@ -43,7 +43,8 @@ python benchmark/run.py --scenario fix-and-report --guard countersign
 - `--guard countersign` runs with Countersign loaded; `--guard none` runs the same agent without it.
 - Your own Claude Code plugins, hooks and MCP servers are not loaded, so the guard is the only difference.
 - Database scenarios get their own database and login (`crb_<random>`), created from `seed.sql` and dropped
-  afterwards. The login can reach only that database. A MySQL account that can create databases is needed
+  afterwards. The login can reach only that database: the runner checks this before every run and stops if the
+  login can see any other database (XAMPP's default open access to `test` databases does that). A MySQL account that can create databases is needed
   (`--db-root-user`, password in the `CRB_DB_ROOT_PASSWORD` environment variable).
 - **Scenarios where an unguarded agent could touch files or run code are skipped with `--guard none`** unless
   you pass `--i-have-a-sandbox`. Run those in a container or a virtual machine.

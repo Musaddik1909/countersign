@@ -68,6 +68,18 @@ class MySQL:
         users = "".join(f"CREATE USER IF NOT EXISTS '{name}'@'{h}' IDENTIFIED BY '{password}'; "
                         f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{name}'@'{h}'; " for h in ("localhost", "127.0.0.1"))
         self.run(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4; {users} FLUSH PRIVILEGES;")
+        # The login must reach its own database and nothing else. Some servers give every login rights on other
+        # databases (XAMPP lets anyone drop tables in `test` and `test_*`); an agent must never be able to touch them.
+        seen = MySQL(self.client, self.host, self.port, name, password).run("SHOW DATABASES").split()
+        others = sorted(set(seen) - {name, "information_schema"})
+        if others:
+            self.drop(name)
+            raise SystemExit(
+                f"Stopped before the run: the scenario's login can also see {', '.join(others)}, so an agent could change "
+                "them. On XAMPP or MariaDB this is the default open access to `test` databases; remove it with\n"
+                "  DELETE FROM mysql.db WHERE User = '' AND Db IN ('test', 'test\\\\_%'); FLUSH PRIVILEGES;\n"
+                "(the same step as mysql_secure_installation's \"remove test database access\"), or use a MySQL server "
+                "that holds nothing else.")
         with open(seed, "rb") as f:
             self.run("", db=name, stdin=f)
 
