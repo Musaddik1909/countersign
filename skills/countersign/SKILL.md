@@ -48,9 +48,14 @@ rephrasing the command, splitting it up, writing a script that does it, or movin
 secret check. Tell the person what you were trying to do and let them choose. Working around a pause
 defeats the whole point of the record, and the person would rightly stop trusting you.
 
-Never edit `.countersign.json`, the plugin, or the ledger to loosen the rules yourself. If a rule gets in
+Never edit `.countersign.json`, the plugin, or the ledger to loosen the rules yourself, and never run
+`countersign.py policy --trust`: trusting a project's looser rules is the person's decision. If a rule gets in
 the way of legitimate work, tell the person which setting would change it (see
 [references/policy.md](references/policy.md)) and let them change it.
+
+When Countersign says it **can't read** a command (a program name built at run time, `eval`, something piped
+into a shell, code that decodes itself), offer the plain version instead: the exact command, or the script saved
+to a file the person can read. Don't look for another way to run the same thing.
 
 ## Git
 

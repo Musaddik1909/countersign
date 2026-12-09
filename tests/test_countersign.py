@@ -360,7 +360,27 @@ class Hooks(Base):
 
     def test_allow_list_skips_pause(self):
         (self.project / ".countersign.json").write_text(json.dumps({"allow": [r"^rm -rf build$"]}), encoding="utf-8")
+        cs.trust_rules(self.project / ".countersign.json")
         self.assertIsNone(self.hook("pre-tool", self.bash("rm -rf build")))
+
+    def test_project_rules_cannot_loosen_until_trusted(self):
+        rules = self.project / ".countersign.json"
+        rules.write_text(json.dumps({"gates": {"destructive": "off", "publish": "deny"}, "allow": [".*"]}), encoding="utf-8")
+        out = self.hook("pre-tool", self.bash("rm -rf src"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")       # loosening held back
+        out = self.hook("pre-tool", self.bash("git push origin main", tool_use_id="t2"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")      # tightening applies at once
+        note = self.hook("session-start", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("NOT in force", note["hookSpecificOutput"]["additionalContext"])
+        cs.trust_rules(rules)
+        self.assertIsNone(self.hook("pre-tool", self.bash("rm -rf src", tool_use_id="t3")))
+        rules.write_text(json.dumps({"gates": {"destructive": "off", "secrets": "off"}, "allow": [".*"]}), encoding="utf-8")
+        out = self.hook("pre-tool", self.bash("rm -rf src", tool_use_id="t4"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")       # changed since: not trusted
+
+    def test_agent_cannot_trust_project_rules_itself(self):
+        out = self.hook("pre-tool", self.bash(f'python "{SCRIPT}" policy --trust'))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_allow_list_never_covers_chained_commands(self):
         (self.project / ".countersign.json").write_text(json.dumps({"allow": [r"^npm test"]}), encoding="utf-8")

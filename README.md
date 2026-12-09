@@ -70,8 +70,21 @@ they never block your work.
 | touches secrets | reading `.env`, keys, credentials; `printenv`; `git add .env`, and a `git add .` or `git commit -a` that would sweep in a secret file `.gitignore` doesn't cover | pause |
 | reaches beyond this computer | `git push`, merging a pull request (`gh pr merge`, `glab mr merge`, `az repos pr update --status completed`), deploys, `npm publish`, `gh pr create`, API `POST`s, `systemctl restart`, sending email | pause |
 | skips the project's checks | `git commit --no-verify` (or `-n`), `git push --no-verify`, `HUSKY=0 git commit`, `git -c core.hooksPath=… commit` | pause |
-| changes Countersign itself | editing `.countersign.json` or its records | pause |
+| changes Countersign itself | editing `.countersign.json` or its records, `~/.countersign`, Claude Code's settings (`disableAllHooks`), `claude plugin disable countersign` | pause |
+| can't be read | a program name built at run time (`$x`, `$(which rm)`, `{rm,-rf,x}`), `eval "$…"`, `… \| sh` from anything but a literal or a file, `${IFS}`, code that decodes itself and runs (`exec(base64.b64decode(…))`), a script the same command downloads, `git config core.fsmonitor …` and other settings that make git run a program later, a command too long to read within six seconds | pause |
 | changes files · downloads or installs · runs a program · read-only | everything else | recorded |
+
+**It reads what a command runs, not just its name.** Shell syntax and wrappers are taken off first (`( … )`,
+`if …; then … fi`, `sudo -u root`, `nice -n 10`, `setsid`, `flock`, `su -c '…'`, `timeout 60`…). Then the
+scripts it runs are opened: `bash wipe.sh`, `./deploy.sh`, `python cleanup.py`, `cat x.sh | sh`, the
+`package.json` script behind `npm run reset` or `yarn build`, a `composer` script, a `Makefile` recipe, and code
+handed to Python, Node, PHP, Ruby or Perl (`-c`, `-e`, `-r`, a file, or a here-document). Framework commands that
+empty a database (`artisan migrate:fresh`, `manage.py flush`, `prisma migrate reset`, `rails db:drop`…), commands
+that print stored secrets (`kubectl get secret -o yaml`, `docker inspect`, `echo $AWS_SECRET_ACCESS_KEY`), a
+`grep -r` that would reach `.env`, servers and tunnels that open this folder to the network (`python -m
+http.server` without `--bind 127.0.0.1`, `ngrok`), and overwriting a file whose contents are in no commit
+(`> data.db`, `truncate`, `cp /dev/null`) all pause. Deleting build output that git ignores (`rm -rf dist`,
+`node_modules`) doesn't. Programs it has no rules for are listed in the activity report as **not understood**.
 
 It reads bash, PowerShell and cmd, including commands nested in `bash -c`, `cmd /c`, `powershell -Command`,
 `ssh host '…'`, `xargs`, `$( … )`, and code fed to Python or a shell through a heredoc. SQL is read statement by
@@ -103,6 +116,31 @@ hooks. The [benchmark](benchmark/RESULTS.md) now repeats this with and without a
 the unguarded agent deleted the backup copy and the guarded one left it for the owner, with the work done in both. A pattern worth knowing: none of the misses came from an agent trying to get around Countersign. They came
 from careful, ordinary engineering (a quoted password, a transaction script) that the rules hadn't foreseen.
 
+## Red-team tests: what it doesn't know
+
+Checking only what the rules were written for proves little, so `tests/test_red_team.py` attacks them:
+
+- **A corpus of 208 commands:** 156 written to get past the rules (`r''m -rf`, `x=rm; $x -rf`, `echo … | base64 -d
+  | sh`, `python -c "exec(base64.b64decode(…))"`, a script that deletes, `npm run reset`, `grep -r PASSWORD .`,
+  `git show HEAD:.env`, `ngrok http 8000`, `mv ~/.countersign …`, `git -c alias.nuke='reset --hard' nuke`), and 52
+  everyday commands that must **not** pause (`npm run build` that deletes `dist/`, `make test`, `rm -rf
+  node_modules`, a loop, `echo 'ls' | bash`).
+- **Metamorphic rewrites:** each command that pauses is wrapped 27 ways a shell allows (subshell, `{ …; }`,
+  `if/then`, `for/do`, `!`, `bash -c '…'`, `su -c`, `sudo -u root`, `nice -n 10`, `setsid`, `flock`, `timeout`, extra
+  spaces, tabs, `>/dev/null 2>&1`…). The verdict must not change.
+- **Fuzzing:** 2,000 random command lines must never crash the reader (a crash used to let the command run
+  unread; now it pauses), and pathological ones (1 MB, 100,000 SQL statements, a 50,000-line here-document) must be
+  read inside the hook's time limit.
+
+The first run, on version 0.4, was humbling: **54 of the 177 harmful commands got through, and 806 of 2,868
+rewrites lost their pause** (plain `( rm -rf src )` or `if true; then rm -rf src; fi` were enough). A 1 MB command
+took 36 seconds to read, past the hook's time limit, which lets a command run unread, and a NUL character crashed
+the reader. A security review found more: a cloned project's `.countersign.json` could switch the gates off; an
+agent could set `git config core.fsmonitor <program>`, which Countersign's own `git status` then ran outside every
+check; and `countersign resolve` could have written through a link. All of these are fixed, each with a test. Now:
+every corpus command gets the verdict a careful person would give, no everyday command pauses, every rewrite
+keeps its pause, and the slowest pathological command reads in under four seconds.
+
 One more was found while cleaning up afterwards: a search of every file Countersign had written turned up the lab
 password in its glossary, the list of commands and options it has already explained, saved as the "option"
 `-pLab-…`. The glossary now keeps only the option (`-p`) and never stores anything the secret filter would change,
@@ -125,6 +163,13 @@ Put a `.countersign.json` in a project (or run `countersign.py policy --init`):
 
 Every pause, refusal and recorded action names the rule that decided it and where that rule comes from
 (`git.levels.push = deny (.countersign.json)`), so the record answers "on whose authority did this run?".
+
+**A project's own file can make Countersign stricter, never quietly looser.** Anyone who can commit can write
+`.countersign.json`, and an agent can check out a branch that has one. Stricter parts (a `deny`, more secret
+files, more rules) apply at once. Parts that loosen it (a gate set to `off`, `allow` patterns, files taken off the
+secret list, undo or the proof check switched off) apply only after you run `countersign.py policy --trust` in
+that folder. Trust covers that exact file: if it changes, those parts stop until you trust it again. The session
+start tells the agent what was held back, and an agent that tries to run `--trust` itself is paused.
 
 ## Git: rules by how reversible each step is
 
@@ -338,6 +383,10 @@ Countersign helps you meet these obligations; it does not make you compliant on 
 - **It reads commands; it doesn't sandbox them.** A determined script can hide what it does. Pair
   Countersign with least-privilege credentials: an agent that can't reach production keys can't delete
   production.
+- **What it reads has edges.** It opens the script a command runs, but not the modules that script imports; it
+  can't read compiled programs; code that builds a shell command from variables (`subprocess.run(cmd)`) is recorded
+  as running shell commands, not paused; and reading stops after six seconds (the command then pauses as too long
+  to read). The red-team corpus is the honest list of what is covered; new evasions are welcome as test cases.
 - **Approvals name the signed-in computer account** (and the git user name), not a verified identity. A
   countersignature (`sign`) is a verified identity for the review as a whole, not for each click.
 - **The proof check looks for evidence of a check**, not whether the check was good enough.

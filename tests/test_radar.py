@@ -70,6 +70,19 @@ class TextConflicts(RadarBase):
         result = self.scan()
         self.assertIn("pr-a already conflicts with `main` in `a.txt`.", self.texts(result))
 
+    def test_one_broken_pull_request_does_not_stop_the_scan(self):
+        self.branch("pr-a", {"a.txt": "from a\n"})
+        self.branch("pr-b", {"a.txt": "from b\n"})
+        self.g("switch", "-q", "--orphan", "pr-orphan")
+        self.g("rm", "-rqf", "--ignore-unmatch", ".", check=False)
+        self.write("other.txt", "unrelated history\n")
+        self.g("add", "other.txt")
+        self.g("commit", "-qm", "orphan")
+        self.g("switch", "-q", "main")
+        result = self.scan()
+        self.assertEqual(len(self.texts(result, "conflict")), 1)          # pr-a and pr-b still checked
+        self.assertTrue(any("pr-orphan" in n for n in result["notes"]) or any(p["id"] == "pr-orphan" for p in result["prs"]))
+
     def test_merged_branches_are_left_out(self):
         self.branch("pr-a", {"x.txt": "a\n"})
         self.g("merge", "-q", "pr-a")

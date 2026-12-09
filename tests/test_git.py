@@ -344,8 +344,74 @@ class Journal(GitBase):
 
     def test_journal_can_be_switched_off(self):
         (self.project / ".countersign.json").write_text(json.dumps({"git": {"journal": False}}), encoding="utf-8")
+        cs.trust_rules(self.project / ".countersign.json")              # switching undo off loosens: it needs trust
         self.run_step("git commit --allow-empty -qm agent")
         self.assertFalse(any(e.get("git") for e in self.ledger()))
+
+
+class SecurityReview(GitBase):
+    """Fixes from the December 2026 security review, each pinned so it can't quietly come back."""
+
+    def test_a_crash_while_reading_pauses_instead_of_letting_the_command_run(self):
+        saved, saved_capture = cs._analyse_tool, cs._CAPTURE
+        cs._analyse_tool = lambda event, policy: 1 / 0
+        cs._CAPTURE = []
+        try:
+            cs.hook_pre_tool(dict(self.bash("rm -rf src"), session_id="s1", cwd=str(self.project)))
+            answer = cs._CAPTURE[-1]["hookSpecificOutput"]
+        finally:
+            cs._analyse_tool, cs._CAPTURE = saved, saved_capture
+        self.assertEqual(answer["permissionDecision"], "ask")
+        self.assertIn("couldn't be read", answer["permissionDecisionReason"])
+
+    def test_a_planted_fsmonitor_never_runs_inside_countersign(self):
+        marker = self.project / "fsmonitor-ran"
+        hook = self.project / "fsm.sh"
+        hook.write_text(f"#!/bin/sh\necho ran > '{marker.as_posix()}'\nexit 1\n", encoding="utf-8", newline="\n")
+        hook.chmod(0o755)
+        self.g("config", "core.fsmonitor", hook.as_posix())
+        a, policy = self.analyse("git config core.fsmonitor ./fsm.sh")      # setting it pauses
+        self.assertIn("ask", {f["decision"] for f in cs._gated(a, policy)})
+        self.g("status", "--porcelain")                                      # plain git does run it: the attack is real
+        if not marker.exists():
+            self.skipTest("this git doesn't run fsmonitor programs")
+        marker.unlink()
+        cg.state(self.project)
+        cg.secrets_in_scope(self.project, ["."], self.policy())
+        self.assertFalse(marker.exists(), "Countersign's own git calls ran the planted program")
+
+    def test_resolve_never_writes_through_a_link(self):
+        blob = lambda text: self.g("hash-object", "-w", "--stdin", check=True) if False else subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"], cwd=str(self.project), input=text, capture_output=True, text=True, env=self.env).stdout.strip()
+        def commit_link(target, message):
+            self.g("update-index", "--add", "--cacheinfo", f"120000,{blob(target)},CHANGELOG.md")
+            self.g("commit", "-qm", message)
+        commit_link("notes/one.md", "link")
+        self.g("switch", "-q", "-c", "other")
+        commit_link("notes/theirs.md", "theirs")
+        self.g("switch", "-q", "main")
+        commit_link("notes/ours.md", "ours")
+        self.g("merge", "other", check=False)
+        if "CHANGELOG.md" not in self.g("diff", "--name-only", "--diff-filter=U"):
+            self.skipTest("git settled the link conflict itself here")
+        code, out = self.cli("resolve")
+        self.assertIn("is a link", out)
+
+    def test_claude_settings_that_can_switch_hooks_off_pause(self):
+        policy = self.policy()
+        self.assertEqual(cs.file_access("Write", {"file_path": str(self.project / ".claude" / "settings.json")}, policy).top()["cat"], "policy")
+        a, policy = self.analyse("echo '{\"disableAllHooks\": true}' > .claude/settings.local.json")
+        self.assertIn("policy", {f["cat"] for f in cs._gated(a, policy)})
+
+    def test_scripts_and_package_scripts_are_read(self):
+        self.write("wipe.sh", "#!/bin/sh\nrm -rf src data\n")
+        self.write("package.json", '{"scripts": {"reset": "rm -rf src", "build": "tsc"}}\n')
+        for command in ("bash wipe.sh", "./wipe.sh", "npm run reset", "yarn reset"):
+            with self.subTest(command=command):
+                a, policy = self.analyse(command)
+                self.assertIn("destructive", {f["cat"] for f in cs._gated(a, policy)})
+        a, policy = self.analyse("npm run build")
+        self.assertEqual(cs._gated(a, policy), [])
 
 
 class StashCheck(GitBase):

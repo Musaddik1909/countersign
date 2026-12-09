@@ -27,7 +27,8 @@ project's own checks), `exfiltration`, `destructive`. An action that went ahead 
 Optional, added in 0.1 without changing the fingerprint rule: `rule` on actions and gates (the rule that let
 it run, paused or refused it, and where that rule comes from); and on git steps `git_level` (how reversible the
 step is), `git` (each ref's value before and after, HEAD, the stash, and snapshots of uncommitted work the step
-threw away, so a tool can undo it) and `undo_of` (the receipt an undo reversed).
+threw away, so a tool can undo it) and `undo_of` (the receipt an undo reversed); and `unknown` on actions
+(programs the producer has no rules for, so a reader knows what went unchecked).
 
 **Secrets must be removed before a receipt is written**, because the fingerprint covers its content and
 can't be recomputed after an edit.

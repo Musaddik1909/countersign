@@ -52,12 +52,14 @@ def run(repo, args: list, env: dict | None = None, data: bytes | None = None, ti
     full = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     if env:
         full.update(env)
+    # core.fsmonitor names a program git runs on `status`/`diff`: one the agent set (`git config core.fsmonitor …`)
+    # must never run inside Countersign's own checks
     try:
-        p = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(repo), env=full, input=data,
-                           capture_output=True, timeout=timeout)
+        p = subprocess.run(["git", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", *args], cwd=str(repo), env=full,
+                           input=data, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, (b"" if raw else ""), "timed out"
-    except OSError as err:
+    except (OSError, ValueError) as err:                   # ValueError: a NUL character in an argument
         raise GitError(f"Couldn't run git in {repo}: {err}")
     return p.returncode, (p.stdout if raw else p.stdout.decode("utf-8", "replace")), p.stderr.decode("utf-8", "replace")
 
@@ -227,7 +229,7 @@ def fetch_age_hours(repo) -> float | None:
 
 def _hashes(root: Path, paths: list) -> dict:
     """The git blob id each working file would have (clean filters applied)."""
-    paths = [p for p in paths if (root / p).is_file()][:5000]
+    paths = [p for p in paths if "\n" not in p and (root / p).is_file()][:5000]   # one name per line: no newlines in names
     if not paths:
         return {}
     try:
@@ -299,11 +301,11 @@ def would_lose(cwd, sub: str, rest: list) -> dict | None:
         specs = specs or [":/"]
     else:
         return None
-    args = ["diff", "--name-only"] + ([against] if against else []) + ["--"] + specs
+    args = ["diff", "--name-only", "-z"] + ([against] if against else []) + ["--"] + specs
     out = ok(cwd, *args, timeout=10)
     if out is None:
         return None
-    return {"files": _hashes(root, [p for p in out.splitlines() if p]), "kind": "uncommitted"}
+    return {"files": _hashes(root, [p for p in out.split("\0") if p and "\n" not in p]), "kind": "uncommitted"}
 
 
 def stash_cover(cwd, lost: dict) -> dict | None:
@@ -744,7 +746,7 @@ def _cli_json(repo, args: list, timeout: float = 90.0):
     try:
         p = subprocess.run(args, cwd=str(repo), capture_output=True, timeout=timeout,
                            env=dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1", GLAB_NO_PROMPT="1"))
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     if p.returncode != 0:
         return None
@@ -1298,6 +1300,16 @@ def resolve(repo, policy: dict, paths: list | None = None, regenerate: bool = Fa
     later = []
     for path in todo:
         name = os.path.basename(path)
+        # Never write through a link: a branch could make CHANGELOG.md point at ~/.bashrc
+        target = repo / path
+        stages = ok(repo, "ls-files", "-u", "--", path, timeout=10) or ""
+        try:
+            inside = os.path.commonpath([str(target.resolve()), str(repo.resolve())]) == str(repo.resolve())
+        except ValueError:                                 # different drives on Windows
+            inside = False
+        if target.is_symlink() or re.search(r"(?m)^120000 ", stages) or not inside:
+            report["escalate"].append((path, ["It is a link (or points outside the project), so Countersign never rewrites it."]))
+            continue
         if any(fnmatch.fnmatch(path, x) or fnmatch.fnmatch(name, x) for x in never):
             report["escalate"].append((path, ["Your rules say this file is never settled automatically."] + explain_conflict(repo, path)))
         elif name in locks:
@@ -1314,7 +1326,7 @@ def resolve(repo, policy: dict, paths: list | None = None, regenerate: bool = Fa
                                            + explain_conflict(repo, path)))
                 continue
             if not dry_run:
-                (repo / path).write_bytes(merged.encode("utf-8"))
+                target.write_bytes(merged.encode("utf-8"))
                 git(repo, "add", "--", path, timeout=30)
             report["resolved"].append((path, "kept both sides' new lines"))
         else:

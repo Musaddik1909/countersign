@@ -813,10 +813,14 @@ def scan(repo: Path, remote: str = "origin", source: str = "auto", base: str | N
                 code, out, _ = box.run("diff", "--name-only", "-z", f"{tip}...{p['sha']}")
                 p["files"] = [f for f in out.split("\0") if f] if code == 0 else []
                 p["kinds"] = {c.name for c in checkers if any(c.relevant(f) for f in p["files"])}
-                p["tree"], p["conflicts"] = _merge(box, tip, p["sha"])
-                p["view"] = View(box, p["tree"])
-                if not p["conflicts"]:
-                    p["commit"] = box.git("commit-tree", p["tree"], "-p", tip, "-p", p["sha"], "-m", "countersign radar").strip()
+                try:                                           # one odd pull request (no shared history…) must not stop the rest
+                    p["tree"], p["conflicts"] = _merge(box, tip, p["sha"])
+                    p["view"] = View(box, p["tree"])
+                    if not p["conflicts"]:
+                        p["commit"] = box.git("commit-tree", p["tree"], "-p", tip, "-p", p["sha"], "-m", "countersign radar").strip()
+                except cg.GitError as err:
+                    notes.append(f"{p['id']}: couldn't be merged with `{base_name}` even as a dry run ({str(err)[:120]}); skipped.")
+                    continue
                 live.append(p)
                 result_prs.append({k: p.get(k) for k in ("id", "number", "title", "author", "head", "base", "sha", "url", "draft")})
             for p in live:
@@ -840,14 +844,18 @@ def scan(repo: Path, remote: str = "origin", source: str = "auto", base: str | N
                     pairs_skipped += 1
                     continue
                 pairs_checked += 1
-                if a["conflicts"] or b["conflicts"]:
-                    _, both = _merge(box, a["sha"], b["sha"])
-                    if both:
-                        findings.append({"severity": "conflict", "base": base_name, "prs": [a["id"], b["id"]], "files": both[:20],
-                                         "text": f"{a['id']} and {b['id']} change the same lines in {_ticks(both)}.",
-                                         "fix": "Whoever lands second settles them (or the two agree on one version first)."})
+                try:
+                    if a["conflicts"] or b["conflicts"]:
+                        _, both = _merge(box, a["sha"], b["sha"])
+                        if both:
+                            findings.append({"severity": "conflict", "base": base_name, "prs": [a["id"], b["id"]], "files": both[:20],
+                                             "text": f"{a['id']} and {b['id']} change the same lines in {_ticks(both)}.",
+                                             "fix": "Whoever lands second settles them (or the two agree on one version first)."})
+                        continue
+                    tree, both = _merge(box, a["commit"], b["sha"])
+                except cg.GitError as err:
+                    notes.append(f"{a['id']} and {b['id']}: couldn't be merged together even as a dry run ({str(err)[:100]}); skipped.")
                     continue
-                tree, both = _merge(box, a["commit"], b["sha"])
                 if both:
                     findings.append({"severity": "conflict", "base": base_name, "prs": [a["id"], b["id"]], "files": both[:20],
                                      "text": f"{a['id']} and {b['id']} change the same lines in {_ticks(both)}.",
@@ -1038,7 +1046,9 @@ def session_note(project: Path) -> str:
         return ""
     result = json.loads(path.read_text(encoding="utf-8"))
     branch = cg.current_branch(repo)
-    mine = {p["id"] for p in result.get("prs", []) if p.get("head") in (branch, f"refs/heads/{branch}") or str(p.get("head", "")).endswith("/" + str(branch))}
+    head = cg.ok(repo, "rev-parse", "-q", "--verify", "HEAD", timeout=5)
+    mine = {p["id"] for p in result.get("prs", []) if p.get("head") in (branch, f"refs/heads/{branch}")
+            or (branch and str(p.get("head", "")).endswith("/" + str(branch))) or (head and p.get("sha") == head)}
     hits = [f for f in result.get("findings", []) if mine & set(f["prs"])]
     if not hits:
         return ""

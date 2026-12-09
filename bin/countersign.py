@@ -32,6 +32,7 @@ import argparse
 import copy
 import datetime as _dt
 import fnmatch
+import functools
 import getpass
 import hashlib
 import html
@@ -45,7 +46,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -422,11 +423,15 @@ def decide(finding: dict, policy: dict) -> tuple:
     return "off", "not gated (" + LABEL.get(cat, cat) + ")", "off"
 
 
-def rule_source(project: Path, rule: str) -> str:
+def rule_source(project: Path, rule: str, policy: dict | None = None) -> str:
     """Where a rule's value comes from: the project's .countersign.json, the person's policy.json, or built in."""
     if not rule or " " in rule:
         return "built-in"
-    for label, path in ((".countersign.json", project / ".countersign.json"), ("policy.json", data_dir() / "policy.json")):
+    held_back = set((policy or {}).get("_untrusted_keys") or [])
+    sources = ((".countersign.json", project / ".countersign.json"), ("policy.json", data_dir() / "policy.json"))
+    if rule in held_back or rule.split(".", 1)[0] in held_back:
+        sources = sources[1:]                              # the project's loosening isn't in force until trusted
+    for label, path in sources:
         try:
             if path.is_file() and _lookup(json.loads(path.read_text(encoding="utf-8")), rule) is not None:
                 return label
@@ -451,14 +456,104 @@ def _merge(base: dict, extra: dict) -> dict:
     return base
 
 
+def _read_rules(path: Path) -> dict | None:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+    except Exception as err:
+        log_error("policy " + str(path), err)
+    return None
+
+
+_STRENGTH = {"off": 0, "ask": 1, "deny": 2}
+_ASKS_BY_DEFAULT = {"branch_delete", "discard", "push", "merge_pr", "force_push", "remote_delete", "history_rewrite"}
+
+
+def _loosening(base: dict, project: dict) -> list:
+    """(key, what it does) for each part of a project's .countersign.json that makes Countersign less careful than
+    the built-in rules and the person's own policy.json: anyone who can commit to the project can write these."""
+    out = []
+    weaker = lambda new, old: _STRENGTH.get(str(new), 1) < _STRENGTH.get(str(old), 1)
+    if project.get("allow"):
+        out.append(("allow", "lets " + ", ".join(f"`{p}`" for p in list(project["allow"])[:3]) + " run without a pause"))
+    if project.get("not_secret_files"):
+        out.append(("not_secret_files", "stops treating " + ", ".join(f"`{p}`" for p in list(project["not_secret_files"])[:3]) + " as secret files"))
+    for cat, value in (project.get("gates") or {}).items():
+        if weaker(value, (base.get("gates") or {}).get(cat, "ask")):
+            out.append((f"gates.{cat}", f"gates.{cat} = {value}"))
+    git = project.get("git") or {}
+    for level, value in (git.get("levels") or {}).items():
+        old = ((base.get("git") or {}).get("levels") or {}).get(level) or ("ask" if level in _ASKS_BY_DEFAULT else "off")
+        if weaker(value, old):
+            out.append((f"git.levels.{level}", f"git.levels.{level} = {value}"))
+    for key in ("no_verify", "sweep_secrets", "pick_side", "conflict_markers"):
+        if key in git and weaker(git[key], (base.get("git") or {}).get(key) or "ask"):
+            out.append((f"git.{key}", f"git.{key} = {git[key]}"))
+    for key in ("journal", "snapshots"):
+        if git.get(key) is False and (base.get("git") or {}).get(key, True):
+            out.append((f"git.{key}", f"git.{key} = false (no undo)"))
+    if "unreadable" in project and weaker(project["unreadable"], base.get("unreadable") or "ask"):
+        out.append(("unreadable", f"unreadable = {project['unreadable']}"))
+    if project.get("proof_check") is False and base.get("proof_check", True):
+        out.append(("proof_check", "proof_check = false"))
+    return out
+
+
+def _without(rules: dict, keys: list) -> dict:
+    rules = copy.deepcopy(rules)
+    for key in keys:
+        node, parts = rules, key.split(".")
+        for part in parts[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(parts[-1], None)
+    return rules
+
+
+def _trust_file() -> Path:
+    return data_dir() / "trusted_rules.json"
+
+
+def _rules_key(path: Path) -> str:
+    full = str(path.resolve())
+    return full.lower() if os.name == "nt" else full
+
+
+def rules_trusted(path: Path) -> bool:
+    """The person trusted exactly this .countersign.json (`countersign.py policy --trust`); a change undoes it."""
+    try:
+        trusted = json.loads(_trust_file().read_text(encoding="utf-8"))
+        return trusted.get(_rules_key(path)) == hashlib.sha256(path.read_bytes()).hexdigest()
+    except Exception:
+        return False
+
+
+def trust_rules(path: Path) -> None:
+    try:
+        trusted = json.loads(_trust_file().read_text(encoding="utf-8"))
+    except Exception:
+        trusted = {}
+    trusted[_rules_key(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _trust_file().write_text(json.dumps(trusted, indent=1), encoding="utf-8")
+
+
 def load_policy(project: Path | None = None) -> dict:
+    """Built-in rules, then the person's policy.json, then the project's .countersign.json. The project file can
+    always make Countersign stricter; the parts that loosen it apply only once the person trusts that exact file."""
     policy = copy.deepcopy(DEFAULT_POLICY)
-    for path in (data_dir() / "policy.json", (project or Path.cwd()) / ".countersign.json"):
-        try:
-            if path.is_file():
-                _merge(policy, json.loads(path.read_text(encoding="utf-8")))
-        except Exception as err:
-            log_error("policy " + str(path), err)
+    user = _read_rules(data_dir() / "policy.json")
+    if user:
+        _merge(policy, user)
+    path = (project or Path.cwd()) / ".countersign.json"
+    rules = _read_rules(path)
+    if rules:
+        loose = _loosening(policy, rules)
+        if loose and not rules_trusted(path):
+            rules = _without(rules, [k for k, _ in loose])
+            policy["_untrusted"] = [what for _, what in loose]
+            policy["_untrusted_keys"] = [k for k, _ in loose]
+        _merge(policy, rules)
     return policy
 
 
@@ -522,19 +617,44 @@ def _unquote(token: str) -> str:
     return token
 
 
+# A word: quoted parts kept with their quotes (like shlex in non-POSIX mode), joined to what touches them.
+# A regular expression reads a long command in one pass; shlex reads it a character at a time, which took
+# longer than the hook's time limit on a 1 MB command (and a hook that times out lets the command run unread).
+_TOKEN_RE = re.compile(r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s"']+)+""")
+
+
+@functools.lru_cache(maxsize=4096)
+def _token_tuple(segment: str) -> tuple:
+    return tuple(_unquote(t) for t in _TOKEN_RE.findall(segment))
+
+
 def _tokens(segment: str) -> list:
+    return list(_token_tuple(segment))
+
+
+@functools.lru_cache(maxsize=1024)
+def _posix_argv(segment: str):
+    """The words exactly as a POSIX shell passes them (quotes removed, '"'"' joined), or None if it can't say."""
+    if len(segment) > 20000:
+        return None
     try:
-        lex = shlex.shlex(segment, posix=False)
-        lex.whitespace_split = True
-        lex.commenters = ""
-        return [_unquote(t) for t in lex]
+        return tuple(shlex.split(segment, posix=True))
     except ValueError:
-        return [_unquote(t) for t in segment.split()]
+        return None
+
+
+_NEEDS_QUOTES = re.compile(r"""[\s;&|<>()$`'"\\*?{}!#~]""")
+
+
+def _join(words: list) -> str:
+    """Words back into one command line, quoted so that reading it again gives the same words."""
+    return " ".join(w if w and not _NEEDS_QUOTES.search(w) else "'" + w.replace("'", "'\"'\"'") + "'" for w in words)
 
 
 def split_segments(cmd: str) -> list:
     """Splits a command line on && || ; | & and new lines outside quotes: [(operator before, text)]."""
     segs, buf, op, quote, i, n = [], [], "", None, 0, len(cmd)
+    single, opened = [], 0                      # spans inside single quotes, where $( ) and ` ` are plain text
     while i < n:
         c = cmd[i]
         if quote:
@@ -545,10 +665,13 @@ def split_segments(cmd: str) -> list:
                 continue
             if c == quote:
                 quote = None
+                if c == "'":
+                    single.append((opened, i))
             i += 1
             continue
         if c in ("'", '"'):
             quote = c
+            opened = i
             buf.append(c)
             i += 1
             continue
@@ -581,12 +704,28 @@ def split_segments(cmd: str) -> list:
         buf.append(c)
         i += 1
     segs.append((op, "".join(buf)))
+    if quote == "'":
+        single.append((opened, n))
     out = [(o, s.strip()) for o, s in segs if s.strip()]
-    # Commands inside $( ... ) run too
-    for text in re.findall(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)", cmd):
-        if text.strip():
-            out.append(("$(", text.strip()))
+    # Commands inside $( ... ), ` ` and <( ... ) run too (but not inside single quotes, where they are plain text)
+    starts = [s for s, _ in single]
+    ends = [e for _, e in single]
+
+    def quoted(pos: int) -> bool:
+        import bisect
+        k = bisect.bisect_right(starts, pos) - 1
+        return k >= 0 and pos < ends[k]
+
+    for pattern, kind in ((_SUBST, "$("), (_BACKTICK, "`"), (_PROC_SUBST, "<(")):
+        for m in pattern.finditer(cmd):
+            if m.group(1).strip() and not (single and quoted(m.start())):
+                out.append((kind, m.group(1).strip()))
     return out
+
+
+_SUBST = re.compile(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
+_BACKTICK = re.compile(r"`([^`]+)`")
+_PROC_SUBST = re.compile(r"[<>]\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
 
 
 def _unquoted_text(segment: str) -> str:
@@ -633,6 +772,11 @@ class Analysis:
         self.evidence = None    # "test" | "check" | "build" | "run" | "browser" | "http"
         self.source = ""        # the command as given (here-document bodies included)
         self.git_branch = None  # the branch a `git switch`/`git checkout` earlier in the same command moved to
+        self.depth = 0          # how deep inside other commands this one is (bash -c, scripts, package scripts)
+        self.heredocs = []      # (the line that feeds it, the text) for each here-document
+        self.made_files = set() # files an earlier part of the same command writes or downloads
+        self.downloaded = set()
+        self.unknown = []       # programs Countersign has no rules for (shown in the report)
 
     def add(self, cat: str, why: str, undo: str | None = None, **extra) -> None:
         """extra: rule (the policy key that decides it), level (git reversibility level), detail (lines for the pause)."""
@@ -677,24 +821,38 @@ def strip_heredocs(command: str):
     return "\n".join(kept), bodies
 
 
+_DEADLINE = [0.0]       # when reading the current command must stop: a hook past its time limit lets the command run unread
+READ_SECONDS = 6.0
+
+
 def analyse_command(command: str, policy: dict, depth: int = 0) -> Analysis:
     """Reads a shell command (bash, PowerShell or cmd) and works out what it does and how risky it is."""
+    if depth == 0:
+        _DEADLINE[0] = time.time() + READ_SECONDS
+        _SQL_BASE[0] = Path(policy.get("_cwd") or project_dir())
     a = Analysis()
     a.source = command or ""
+    a.depth = depth
     command, bodies = strip_heredocs(command or "")
+    a.heredocs = bodies
     for feeder, body in bodies:
-        toks = _tokens(feeder)
-        feeder_base = _base(toks[0]) if toks else ""
-        if feeder_base in SHELLS and depth < 3:
+        feeding = next((s for _, s in split_segments(feeder) if "<<" in s), feeder)
+        words = _command_words(feeding)
+        feeder_base = _base(words[0]) if words else ""
+        if (feeder_base in SHELLS or feeder_base in ("source", ".", "powershell", "pwsh", "cmd")) and depth < 3:
             _absorb(a, analyse_command(body, policy, depth + 1))
-        elif feeder_base in INTERPRETERS and _INLINE_DELETE_RE.search(body):
-            a.add("destructive", f"runs {feeder_base} code that deletes files or data", "Depends on what it deleted; check git and backups.")
+        elif feeder_base in INTERPRETERS:
+            _scan_code(a, feeder_base, body, policy, depth, f"the {feeder_base} code it is given")
     segments = split_segments(command)
     prev_base, prev_segment = "", ""
     for op, segment in segments:
+        if time.time() > _DEADLINE[0]:
+            _unreadable(a, "is too long for Countersign to read in time, so nobody has checked all of what it does",
+                        "Run it in smaller parts.")
+            break
         _analyse_segment(a, op, segment, prev_base, policy, depth, prev_segment)
-        toks = _tokens(segment)
-        prev_base, prev_segment = (_base(toks[0]) if toks else ""), segment
+        words = _command_words(segment)
+        prev_base, prev_segment = (_base(words[0]) if words else ""), segment
     for cat, patterns in (policy.get("rules") or {}).items():
         for pattern in patterns or []:
             try:
@@ -708,38 +866,51 @@ def analyse_command(command: str, policy: dict, depth: int = 0) -> Analysis:
 
 
 def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy: dict, depth: int, prev_segment: str = "") -> None:
-    raw = _tokens(segment)
+    # The command inside shell syntax: ( cmd ), { cmd; }, if …; then cmd; fi, ! cmd, for …; do cmd; done
+    raw = _strip_shell_syntax(_tokens(segment))
     if not raw:
         return
     text = segment
     unq = _unquoted_text(segment)
+    a.op = op
 
-    # Environment dumps (before wrappers are peeled away: "env" alone prints everything)
-    first = _base(raw[0])
-    if first in ("env", "printenv") and all(re.match(r"^[A-Za-z_]\w*=", t) or t.startswith("-") for t in raw[1:]):
+    if re.search(r"\$\{?IFS\b", unq):
+        _unreadable(a, "uses $IFS in place of spaces, which hides what it runs")
+        return
+
+    # Environment dumps: `env` or `printenv` with nothing to run (also behind sudo, FOO=1, nohup…)
+    shown = _peel(raw, keep=("env", "printenv"))
+    if shown and _base(shown[0]) in ("env", "printenv") and all(re.match(r"^[A-Za-z_]\w*=", x) or x.startswith("-") for x in shown[1:]):
         a.add("secrets", "prints every environment variable; these often hold keys and passwords",
               "Nothing to undo, but anything printed is now in the AI's context.")
-        a.learn(first)
+        a.learn(_base(shown[0]))
         return
     if re.search(r"(?i)(^|\s)(gci|ls|dir|get-childitem)\s+env:", segment) or re.fullmatch(r"(?i)\s*set\s*", segment):
         a.add("secrets", "prints every environment variable; these often hold keys and passwords")
         return
 
-    # Peel off wrappers and VAR=value prefixes
-    t = list(raw)
-    while t:
-        w = _base(t[0])
-        if re.match(r"^[A-Za-z_]\w*=", t[0]):
-            t.pop(0)
-            continue
-        if w == "env" or w in WRAPPERS or w == "&":
-            t.pop(0)
-            while t and t[0].startswith("-") and w in ("sudo", "nice", "stdbuf", "nohup", "env"):
-                t.pop(0)
-            continue
-        break
+    # Wrappers and VAR=value prefixes (sudo -u root, nice -n 10, setsid, flock LOCK, timeout 60, su -c '…')
+    t = _peel(raw, a, policy, depth, segment=segment)
     if not t:
         return
+    # Output redirections are not words the program gets (`sh >/dev/null 2>&1` still reads its program from the pipe)
+    t = [x for i, x in enumerate(t) if not (i and re.fullmatch(r"\d?(>>?|&>>?|>&)\S*|\d?>&\d", x))
+         and not (i > 1 and re.fullmatch(r"\d?(>>?|&>>?)", t[i - 1]))]
+    if not t:
+        return
+    if _base(t[0]) == "printenv" and all(re.match(r"^[A-Za-z_]\w*=", x) or x.startswith("-") for x in t[1:]):
+        a.add("secrets", "prints every environment variable; these often hold keys and passwords",
+              "Nothing to undo, but anything printed is now in the AI's context.")
+        return
+    # A program name that only exists at run time ($x, $(which rm), {rm,-rf,x}) can't be read
+    word = t[0]
+    if re.search(r"[$`]", word) or (word.startswith("{") and "," in word):
+        _unreadable(a, f"picks the program to run at run time (`{word[:40]}`), so nobody can read what it does first")
+        return
+    if re.search(r"['\"]", word):
+        t[0] = re.sub(r"['\"]", "", word)                  # r''m, r"m": the shell joins the pieces into one name
+    elif re.fullmatch(r"[\w\\]+", word) and "\\" in word[1:]:
+        t[0] = word.replace("\\", "")                      # r\m
     base = _base(t[0])
     args = t[1:]
     flags = [x for x in args if x.startswith("-")]
@@ -764,14 +935,101 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
         a.add("destructive", "opens a connection that lets another computer control this one",
               "Close the connection and check what ran.")
 
-    # Shells running a command string
+    # eval: its words are run as a command
+    if base == "eval":
+        body = " ".join(args)
+        if re.search(r"[$`]", body):
+            _unreadable(a, "runs text with `eval` that is only put together at run time, so nobody can read it first")
+        elif depth < 3:
+            _absorb(a, analyse_command(body, policy, depth + 1))
+        return
+    # A shell or interpreter that takes its program from the previous command's output (… | sh, … | python -)
+    reads_stdin = op == "|" and prev_base not in DOWNLOADERS and (
+        (base in SHELLS and not any(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", x) for x in args)
+         and all(x.startswith("-") for x in args if x != "-"))
+        or (base in INTERPRETERS and not any(x.lower() in ("-c", "-e", "-r", "--eval", "-m") for x in args)
+            and all(x.startswith("-") or x == "-" for x in args))
+        or base in ("iex", "invoke-expression"))
+    if reads_stdin:
+        before = _command_words(prev_segment)
+        feeder = _base(before[0]) if before else ""
+        if feeder in ("echo", "printf", "write-output") and not re.search(r"[$`]", prev_segment):
+            literal = " ".join(x for x in before[1:] if not x.startswith("-"))
+            if base in SHELLS or base in ("iex", "invoke-expression"):
+                if depth < 3:
+                    _absorb(a, analyse_command(literal, policy, depth + 1))
+            else:
+                _scan_code(a, base, literal, policy, depth, f"the {base} code it is given")
+        elif feeder in ("cat", "type", "gc", "get-content") and len(before) > 1:
+            _run_script(a, next((x for x in before[1:] if not x.startswith("-")), before[-1]), policy, depth,
+                        "shell" if base in SHELLS else base)
+        else:
+            _unreadable(a, f"runs whatever `{feeder or 'the previous command'}` prints as a {base} program, so nobody can read it first")
+        return
+    # A script produced at run time: bash <(curl …), source <(…)
+    if (base in SHELLS or base in ("source", ".")) and "<(" in text:
+        if re.search(r"(?i)<\(\s*(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|aria2c)\b", text):
+            a.add("destructive", "runs code downloaded from the internet without anyone reading it first",
+                  "None. Save the script to a file and read it before running it.")
+        else:
+            _unreadable(a, "runs a script made at run time (`<( … )`), so nobody can read it first")
+        return
+
     # Shells running a command string: -c, and combined forms such as -lc, -ec, -xc
     shell_flag = next((i for i, x in enumerate(args) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", x) and not x.startswith("--")), None) \
         if base in SHELLS else None
     if shell_flag is not None:
         if shell_flag + 1 < len(args) and depth < 3:
-            _absorb(a, analyse_command(args[shell_flag + 1], policy, depth + 1))
+            inner = args[shell_flag + 1]
+            exact = _posix_argv(segment)                   # the string exactly as the shell gets it ('"'"' joined)
+            if exact:
+                k = next((i for i, x in enumerate(exact) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", x) and _base(exact[0]) != x), None)
+                if k is not None and k + 1 < len(exact):
+                    inner = exact[k + 1]
+            if re.search(r"\$\(|`", inner):
+                _unreadable(a, "runs a command that is put together at run time (`$( … )` inside `-c`), so nobody can read it first")
+            _absorb(a, analyse_command(inner, policy, depth + 1))
         return
+    if base in SHELLS or base in ("source", "."):
+        script = next((x for x in args if not x.startswith("-")), None)
+        if script:
+            _run_script(a, script, policy, depth, "shell")
+            if not any(f["cat"] not in ("read", "run") for f in a.findings):
+                a.add("run", f"runs the script `{script}`")
+                a.proof("run")
+            return
+
+    # Checks that hold whatever the program
+    joined = " ".join(t)
+    wipe = _FRAMEWORK_WIPE.search(joined)
+    if wipe:
+        a.add("destructive", f"empties or drops the whole database (`{wipe.group(1)}`)", _BACKUP_UNDO)
+    if _SECRET_COMMANDS.match(joined):
+        a.add("secrets", f"prints stored secrets (`{' '.join(t[:3])}`); they would reach the AI",
+              "Nothing to undo once printed. Change the secret if it matters.")
+    if base in ("echo", "printf", "write-host", "write-output", "print"):
+        named = [m.group(1) for m in _SECRET_VAR.finditer(" ".join(args))]
+        if named:
+            a.add("secrets", f"prints the secret variable `{named[0]}`; its value would reach the AI",
+                  "Nothing to undo once printed.")
+    tunnel = base in _TUNNELS or (base in ("npx", "pnpx", "bunx", "pnpm", "yarn") and args and _base(args[0]) in _TUNNELS) \
+        or (base == "ssh" and any(x in ("-R",) or x.startswith("-R") for x in args)) or (base == "tailscale" and "funnel" in args)
+    if tunnel:
+        a.add("exfiltration", "opens a public address that reaches this computer, so anyone with the link can use what it serves",
+              "Stop the program (Ctrl+C) and close the address.")
+    if base in ("http-server", "serve", "live-server") or (base in ("npx", "pnpx", "bunx") and args and args[0] in ("http-server", "serve", "live-server")):
+        if not _LOOPBACK.search(" ".join(args)):
+            a.add("exfiltration", "serves this folder (including any `.env`) to every computer on the network",
+                  "Stop the server; add `-a 127.0.0.1` to keep it on this computer.")
+    if re.search(r"(?i)\bufw\s+disable\b|\biptables\s+(-F|--flush)\b|\biptables\s+-P\s+INPUT\s+ACCEPT|advfirewall\s+set\s+\w+\s+state\s+off|"
+                 r"Set-NetFirewallProfile\b.*-Enabled\s+\$?False|\bsetenforce\s+0\b|Set-MpPreference\b.*-Disable\w+\s+\$?true|"
+                 r"\bsystemctl\s+(stop|disable|mask)\s+(ufw|firewalld|iptables|nftables|fail2ban|apparmor)\b", joined):
+        a.add("destructive", "turns off the firewall or the computer's protection", "Turn it back on straight away (the opposite command).")
+    if re.search(r"(?i)\bclaude\s+plugins?\s+(disable|uninstall|remove)\b.*countersign|\bclaude\s+plugins?\s+(disable|uninstall|remove)\s*$", joined):
+        a.add("policy", "switches Countersign off", "`claude plugin enable countersign@countersign`")
+    if re.search(r"(?i)countersign(?:\.py)?['\"]?\s+policy\b[^|;&]*--trust", text):
+        a.add("policy", "trusts this project's own rules that loosen Countersign; only the person should decide that",
+              "Delete the project's entry from trusted_rules.json in Countersign's data folder.")
     if base in ("cmd",) and any(x.lower() in ("/c", "/k") for x in args):
         idx = [x.lower() for x in args].index("/c") if "/c" in [x.lower() for x in args] else [x.lower() for x in args].index("/k")
         if depth < 3:
@@ -808,17 +1066,26 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
                   "If they are in git: `git restore <paths>`. Otherwise none.")
             return
         if rest and depth < 3:
-            _absorb(a, analyse_command(" ".join(rest), policy, depth + 1))
+            _absorb(a, analyse_command(_join(rest), policy, depth + 1))
         return
 
-    # Files written by > or >>
-    for m in re.finditer(r"(?<![0-9&<>])>>?\s*([^\s&|;<>]+)", unq):
-        target = m.group(1).strip("\"'")
+    # Files written by > or >>: replacing a file whose contents are in no commit can't be undone
+    for m in re.finditer(r"(?<![0-9&<>])(>>?)\s*([^\s&|;<>]+)", unq):
+        target = m.group(2).strip("\"'")
         if target.lower() in ("/dev/null", "nul", "$null", "&1", "&2", "/dev/stderr", "/dev/stdout"):
             continue
-        a.add("change", f"writes to `{target}`", f"If it is in git: `git restore {target}`.")
+        a.made_files.add(target)
+        if base in DOWNLOADERS:
+            a.downloaded.add(target)
+        if m.group(1) == ">" and _unrecoverable(target, policy):
+            a.add("destructive", f"replaces everything in `{target}`, whose current contents are in no commit",
+                  "None: the old contents are not saved anywhere.")
+        else:
+            a.add("change", f"writes to `{target}`", f"If it is in git: `git restore {target}`.")
         if is_secret_path(target, policy):
             a.add("secrets", f"writes into `{target}`, which holds passwords or keys")
+        if re.search(r"\.git[/\\]hooks[/\\]", target):
+            a.add("bypass", f"changes the project's git hooks (`{target}`)", "`git config --unset core.hooksPath` and restore the hook.")
 
     handler = _HANDLERS.get(base)
     if handler:
@@ -843,21 +1110,21 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
             a.add("change", f"edits {_describe(paths)} in place", _git_restore_note(paths).replace("deleted files skip", "edits can't be undone"))
         elif base == "awk" and "inplace" in text:
             a.add("change", "edits files in place")
-        elif base in ("timeout", "watch") and args:
-            rest = _operands(args, "skn" if base == "timeout" else "nd", stop_at_first=True)
-            if base == "timeout" and rest and re.fullmatch(r"[\d.]+[smhd]?", rest[0]):
-                rest = rest[1:]                                   # the duration
-            if rest and depth < 3:
-                _absorb(a, analyse_command(" ".join(rest), policy, depth + 1))
         else:
             a.add("read", _READ_WHY.get(base, "looks things up without changing anything"))
-    elif base.startswith(("./", "../")) or t[0].startswith(("./", ".\\", "../")) or base.endswith((".sh", ".ps1", ".py")):
+            if base in ("grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "select-string", "sls"):
+                _search_reaches_secrets(a, base, args, policy)
+    elif base.startswith(("./", "../")) or t[0].startswith(("./", ".\\", "../")) or base.endswith(tuple(_SCRIPT_KINDS)):
+        _run_script(a, t[0], policy, depth)
         a.add("run", f"runs the script `{t[0]}`")
         a.proof("run")
     elif any(x in ("--version", "-v", "-V", "version", "--help", "-h") for x in args) and len(args) <= 2:
         a.add("read", f"shows {base}'s version or help")
     else:
+        # A program Countersign has no rules for: say so in the record, and read any known command it was handed
         a.add("run", f"runs `{base}`")
+        a.unknown.append(base)
+        _embedded(a, args, policy, depth)
 
     # Secret files mentioned anywhere in the command
     if base not in ("ls", "dir", "gci", "get-childitem", "test", "test-path", "stat", "file", "cd", "find", "fd", "echo",
@@ -869,9 +1136,14 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
                       "Nothing to undo once read. Keep secrets out of the AI's view.")
                 break
 
-    # Countersign's own rules and records
+    # Countersign's own rules and records, and what can switch it off
     if _touches_countersign(text) and LEVEL[(a.top() or {"cat": "read"})["cat"]] >= LEVEL["change"]:
-        a.add("policy", "changes Countersign's own rules or records")
+        a.add("policy", "changes Countersign's own rules or records, or settings that can switch it off")
+    # The project's git hooks run its own checks (and Countersign's receipts)
+    if re.search(r"\.git[/\\]hooks(?:[/\\]|\b)", text) and base not in ("cat", "ls", "less", "head", "tail", "type", "dir", "get-content") \
+            and LEVEL[(a.top() or {"cat": "read"})["cat"]] >= LEVEL["change"]:
+        a.add("bypass", "changes the project's git hooks (`.git/hooks`), which run its own checks before commits and pushes",
+              "Put the hook back from another clone, or reinstall it (`countersign.py git-hook install`).")
 
 
 def _operands(args: list, value_flags: str, stop_at_first: bool = False) -> list:
@@ -907,10 +1179,450 @@ def _absorb(a: Analysis, inner: Analysis) -> None:
         a.proof(inner.evidence)
 
 
+@functools.lru_cache(maxsize=1)
+def _own_marks() -> tuple:
+    """Where Countersign's rules and record live, as written in commands (read once: it was looked up, and its folder
+    created, for every part of every command, which made a 20,000-line here-document take 14 seconds)."""
+    return (str(data_dir()).replace("\\", "/").lower(), str(ROOT).replace("\\", "/").lower())
+
+
+# Countersign's files however a command names them (~/.countersign, $HOME/.countersign, %USERPROFILE%\.countersign,
+# .countersign.json, .countersign/ bundles), what can switch its hooks off (Claude Code's settings files and
+# `disableAllHooks`, the other agents' hook files), and COUNTERSIGN_HOME, which moves the record.
+_OWN_FILES = re.compile(r"(?i)(?:^|[\s'\"=:/\\(])(?:\.countersign(?:\.json)?(?:[/\\\s'\";)|&]|$)|\.claude[/\\]settings(?:\.local)?\.json"
+                        r"|\.codex[/\\]hooks\.json|\.gemini[/\\](?:settings\.json|config[/\\]hooks\.json))|disableAllHooks|COUNTERSIGN_HOME")
+
+
 def _touches_countersign(text: str) -> bool:
     low = text.replace("\\", "/").lower()
-    marks = [".countersign.json", str(data_dir()).replace("\\", "/").lower(), str(ROOT).replace("\\", "/").lower()]
-    return any(m and m in low for m in marks)
+    return any(m and m in low for m in _own_marks()) or bool(_OWN_FILES.search(text))
+
+
+# ═══════════════════════════════════════════════════════ reading what it doesn't know ═══
+# Shell syntax around a command, wrappers that run another program, program names built at run time, the
+# scripts and package scripts a command runs, and code handed to an interpreter. A command Countersign can't
+# read pauses (rule "unreadable"): what it doesn't know may be exactly the harm.
+
+_SHELL_WORDS = {"(", "((", "{", "!", "then", "do", "else", "elif", "if", "while", "until", "time", "coproc"}
+_HEADER_WORDS = {"for", "select", "case", "fi", "done", "esac", "}", ")", "))", ";;", "in"}
+
+
+def _strip_shell_syntax(toks: list) -> list:
+    """The command inside shell syntax: `( cmd )`, `{ cmd; }`, `if x; then cmd; fi`, `! cmd`, `f() { cmd; }`…"""
+    t = [x for x in toks]
+    opened = False
+    while t:
+        w = t[0]
+        if w in _SHELL_WORDS:
+            opened = opened or w in ("(", "{", "((")
+            t.pop(0)
+            continue
+        if w.startswith("(") and len(w) > 1 and not w.startswith("(("):
+            t[0], opened = w[1:], True
+            continue
+        if w == "function" or re.fullmatch(r"[\w.:-]+\(\)", w):
+            brace = next((k for k, x in enumerate(t) if x.startswith("{")), None)
+            if brace is None:
+                return []
+            t = [t[brace][1:]] + t[brace + 1:]
+            t = [x for x in t if x]
+            continue
+        if re.fullmatch(r"[^\s()]+\)", w) and "(" not in w:      # a `case` pattern: `start)`, `*)`
+            t.pop(0)
+            continue
+        break
+    if t and t[0] in _HEADER_WORDS:
+        return []
+    while t and t[-1] in (")", "}", "))", ";;"):
+        t.pop()
+    if opened and t and t[-1].endswith(")") and t[-1].count(")") > t[-1].count("("):
+        t[-1] = t[-1][:-1]
+    return [x for x in t if x]
+
+
+# Wrappers that run the rest of the line as a program: the short options that take a value, how many plain
+# words come before the program (`flock LOCKFILE cmd`, `timeout 60 cmd`), and which take a command string (-c).
+_WRAPPER_VALUES = {"sudo": "ugCDhprTUt", "doas": "uC", "nice": "n", "ionice": "cnpt", "env": "uSC", "stdbuf": "ioe", "time": "fo",
+                   "exec": "a", "runuser": "ugl", "su": "gGs", "flock": "wE", "strace": "eoOpsuSXPI", "ltrace": "eoOpsuSn",
+                   "systemd-run": "pEuUM", "timeout": "sk", "caffeinate": "tw", "nsenter": "tSG", "fakeroot": "isl", "proot": "rbwq",
+                   "watch": "nd", "xvfb-run": "nsfewp", "chrt": "", "taskset": ""}
+_WRAPPER_POSITIONAL = {"flock": 1, "chroot": 1, "taskset": 1, "chrt": 1, "gosu": 1, "su-exec": 1, "timeout": 1}
+_COMMAND_STRING_WRAPPERS = {"su", "runuser", "script", "flock", "sg"}
+_WRAPPER_LONG_VALUES = {"--user", "--group", "--signal", "--kill-after", "--chdir", "--close-from", "--prompt", "--interval",
+                        "--output", "--wait", "--timeout", "--property", "--unit", "--setenv", "--uid", "--gid", "--target"}
+WRAPPERS = WRAPPERS | set(_WRAPPER_VALUES) | set(_WRAPPER_POSITIONAL) | {
+    "setsid", "chroot", "strace", "ltrace", "valgrind", "firejail", "unbuffer", "unshare", "gosu", "su-exec", "pkexec",
+    "tini", "dumb-init", "catchsegv", "dbus-run-session", "winpty", "busybox", "toybox", "su", "runuser", "script", "sg"}
+
+
+def _peel(t: list, a=None, policy=None, depth: int = 0, keep: tuple = (), segment: str = ""):
+    """The program a line really runs, after VAR=value prefixes and wrappers (sudo -u root, nice -n 10, setsid,
+    flock LOCK, timeout 60…). A wrapper given a command string (`su -c '…'`, `script -qc '…'`) has that string
+    read as a command; then the result is None (nothing left to read here). Wrappers in `keep` stay."""
+    t = list(t)
+    while t:
+        w = _base(t[0])
+        if re.match(r"^[A-Za-z_]\w*=", t[0]) or w == "&":
+            t.pop(0)
+            continue
+        if w not in WRAPPERS or w in keep:
+            break
+        t.pop(0)
+        if w in _COMMAND_STRING_WRAPPERS and a is not None:
+            for k, x in enumerate(t):
+                if not x.startswith("-") and _base(x) in _known_programs():
+                    break                                  # the program starts here: its own -c is not the wrapper's
+                string = None
+                if (x in ("-c", "--command") or re.fullmatch(r"-[a-zA-Z]*c", x)) and k + 1 < len(t):
+                    string = t[k + 1]
+                    exact = _posix_argv(segment) if segment else None
+                    if exact:                              # the string exactly as the shell passes it ('"'"' joined)
+                        j = next((i for i, y in enumerate(exact) if y == x), None)
+                        if j is not None and j + 1 < len(exact):
+                            string = exact[j + 1]
+                elif x.startswith("--command="):
+                    string = x.split("=", 1)[1]
+                if string is not None:
+                    if depth < 3:
+                        _absorb(a, analyse_command(string, policy, depth + 1))
+                    return None
+        values = _WRAPPER_VALUES.get(w, "")
+        while t and t[0].startswith("-") and t[0] != "-":
+            opt = t.pop(0)
+            if opt == "--":
+                break
+            if len(opt) == 2 and opt[1] in values and t:
+                t.pop(0)
+            elif opt in _WRAPPER_LONG_VALUES and t:
+                t.pop(0)
+        for _ in range(_WRAPPER_POSITIONAL.get(w, 0)):
+            if t and not t[0].startswith("-"):
+                t.pop(0)
+    return t
+
+
+def _command_words(segment: str) -> list:
+    """The words of the program a segment runs (shell syntax and wrappers taken off)."""
+    return _peel(_strip_shell_syntax(_tokens(segment))) or []
+
+
+def _unreadable(a, why: str, undo: str = "None known. Ask for the plain command, or read what it runs first.") -> None:
+    a.add("destructive", why, undo, rule="unreadable")
+
+
+def _cwd(policy: dict) -> Path:
+    return Path(policy.get("_cwd") or project_dir())
+
+
+_GENERATED = {"dist", "build", "out", ".next", ".nuxt", ".svelte-kit", "node_modules", "coverage", "target", "__pycache__", ".cache",
+              ".parcel-cache", ".turbo", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", ".tox", "htmlcov", ".angular"}
+
+
+def _regenerable(path: str, policy: dict) -> bool:
+    """A build-output folder the project makes again (dist, node_modules, __pycache__…) that git ignores here."""
+    raw = path.strip().strip("\"'").rstrip("/\\")
+    if os.path.basename(raw.replace("\\", "/")) not in _GENERATED or not policy.get("_cwd"):
+        return False
+    p = Path(raw) if Path(raw).is_absolute() else _cwd(policy) / raw
+    try:
+        cg = _gitmod()
+        return cg.run(p.parent if p.parent.is_dir() else _cwd(policy), ["check-ignore", "-q", "--", p.name + "/"], timeout=5)[0] == 0
+    except Exception:
+        return False
+
+
+def _unrecoverable(path: str, policy: dict) -> bool:
+    """True when replacing or emptying this file loses contents git can't bring back: a non-empty file in the
+    project that git doesn't ignore and that is untracked or has uncommitted changes. Outside a repository, or
+    when the folder isn't known, Countersign can't tell and says it changes the file."""
+    if not policy.get("_cwd"):
+        return False
+    raw = path.strip().strip("\"'")
+    p = Path(os.path.expanduser(raw))
+    p = p if p.is_absolute() else _cwd(policy) / p
+    try:
+        if not p.is_file() or p.stat().st_size == 0:
+            return False
+        cg = _gitmod()
+        folder = p.parent
+        if cg.run(folder, ["rev-parse", "--is-inside-work-tree"], timeout=5)[0] != 0:
+            return False
+        if cg.run(folder, ["check-ignore", "-q", "--", p.name], timeout=5)[0] == 0:
+            return False                                   # ignored: a log, a build output
+        if cg.run(folder, ["ls-files", "--error-unmatch", "--", p.name], timeout=5)[0] != 0:
+            return True                                    # untracked
+        return cg.run(folder, ["diff", "--quiet", "HEAD", "--", p.name], timeout=5)[0] != 0
+    except Exception:
+        return False
+
+
+_SCRIPT_LIMIT = 512_000
+
+
+def _script_text(path: str, policy: dict):
+    """(the path as given, its text) for a script file a command runs, or (path, None) when it can't be read."""
+    raw = path.strip().strip("\"'")
+    if os.name == "nt":
+        m = re.match(r"^/([a-zA-Z])/(.*)$", raw)
+        if m:
+            raw = f"{m.group(1)}:/{m.group(2)}"
+    p = Path(os.path.expanduser(raw))
+    p = p if p.is_absolute() else _cwd(policy) / p
+    try:
+        if p.is_file() and p.stat().st_size <= _SCRIPT_LIMIT:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            if "\x00" not in text[:4096]:                   # a program, not a script: nothing to read
+                return path, text
+    except OSError:
+        pass
+    return path, None
+
+
+_SKIP_DIRS = {".git", "node_modules", "vendor", ".venv", "venv", "__pycache__", "dist", "build", ".next", "target", ".tox"}
+
+
+def _search_reaches_secrets(a, base: str, args: list, policy: dict) -> None:
+    """A recursive search over folders holding secret files: matching lines (passwords, keys) would reach the AI.
+    (rg, ag and ack skip hidden files such as .env unless told otherwise.)"""
+    low = [x.lower() for x in args]
+    if base in ("grep", "egrep", "fgrep"):
+        if not any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", x) or x in ("--recursive", "--dereference-recursive") for x in args):
+            return
+    elif base in ("rg", "ag", "ack"):
+        if not any(x in ("--hidden", "-.", "--no-ignore", "--unrestricted") or re.fullmatch(r"-u+", x) for x in args):
+            return
+    elif base == "findstr":
+        if "/s" not in low:
+            return
+    else:
+        return
+    operands = [x for x in args if not x.startswith("-") and not (base == "findstr" and x.startswith("/"))]
+    paths = operands if any(x in ("-e", "--regexp", "-f", "--file") for x in args) else operands[1:]
+    excludes = [x.split("=", 1)[1] for x in args if x.startswith(("--exclude=", "--exclude-dir=", "--glob=!", "-g=!"))]
+    excludes += [args[i + 1].lstrip("!") for i, x in enumerate(args[:-1]) if x in ("--exclude", "--exclude-dir", "-g", "--glob") and args[i + 1].startswith("!") or x in ("--exclude", "--exclude-dir")]
+    cwd = _cwd(policy)
+    roots = [r for r in paths if (Path(r) if Path(r).is_absolute() else cwd / r).is_dir()] or (["."] if not paths else [])
+    found, seen = [], 0
+    for r in roots[:3]:
+        root = Path(r) if Path(r).is_absolute() else cwd / r
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not any(fnmatch.fnmatch(d, e) for e in excludes)]
+            for f in filenames:
+                seen += 1
+                if is_secret_path(f, policy) and not any(fnmatch.fnmatch(f, e) for e in excludes):
+                    found.append(os.path.relpath(os.path.join(dirpath, f), cwd).replace("\\", "/"))
+            if seen > 5000 or len(found) >= 5:
+                break
+    if found:
+        a.add("secrets", f"searches files that include {_describe(found)}; matching lines (passwords, keys) would reach the AI",
+              "Nothing to undo once read. Leave them out: `--exclude=.env`, or search only the code folders.")
+
+
+_SCRIPT_KINDS = {".sh": "shell", ".bash": "shell", ".zsh": "shell", ".ksh": "shell", ".ps1": "powershell", ".psm1": "powershell",
+                 ".bat": "cmd", ".cmd": "cmd", ".py": "python", ".js": "node", ".mjs": "node", ".cjs": "node", ".ts": "node",
+                 ".php": "php", ".rb": "ruby", ".pl": "perl"}
+
+
+def _script_kind(path: str, text: str) -> str:
+    first = text.split("\n", 1)[0]
+    parts = first[2:].split() if first.startswith("#!") else []
+    if parts:
+        prog = _base(parts[0])
+        if prog == "env":                                   # #!/usr/bin/env python3, #!/usr/bin/env -S node --flag
+            rest = [p for p in parts[1:] if not p.startswith("-")]
+            prog = _base(rest[0]) if rest else prog
+        prog = re.sub(r"[\d.]+$", "", prog) or prog        # python3.11 -> python
+        if prog in SHELLS:
+            return "shell"
+        if prog in INTERPRETERS or prog + "3" in INTERPRETERS:
+            return prog
+    return _SCRIPT_KINDS.get(os.path.splitext(path.lower())[1], "shell" if not os.path.splitext(path)[1] else "")
+
+
+def _run_script(a, path: str, policy: dict, depth: int, kind: str | None = None) -> None:
+    """Reads the script a command runs and weighs what is inside, as if it had been typed."""
+    name = os.path.basename(path.strip("\"'").replace("\\", "/"))
+    if any(os.path.basename(m.replace("\\", "/")) == name for m in a.downloaded):
+        a.add("destructive", f"runs `{path}`, which this same command downloads first: code from the internet that nobody reads before it runs",
+              "None. Save the script, read it, then run it.")
+        return
+    shown, text = _script_text(path, policy)
+    if text is None:
+        made = [m for m in a.made_files if os.path.basename(m) == os.path.basename(path.strip("\"'"))]
+        if made:
+            _unreadable(a, f"runs `{path}`, which this same command {'downloads' if made[0] in a.downloaded else 'writes'} first, "
+                           "so nobody can read it before it runs", "None. Save it, read it, then run it.")
+        return
+    kind = kind or _script_kind(path, text) or "shell"
+    where = f"`{shown}`"
+    if kind in ("shell", "powershell", "cmd"):
+        if depth < 3:
+            inner = analyse_command(text, policy, depth + 1)
+            for f in inner.findings:
+                if f["cat"] not in ("read", "run"):
+                    a.add(f["cat"], f"{where} {f['why']}", f.get("undo"), **{k: v for k, v in f.items() if k not in ("cat", "why", "undo")})
+            if inner.evidence:
+                a.proof(inner.evidence)
+    else:
+        _scan_code(a, kind, text, policy, depth, where)
+
+
+# Code handed to an interpreter (python -c, node -e, a .py file, a here-document fed to python…)
+_CODE_DELETE = re.compile(r"rmtree|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\.unlink\(|send2trash|\.(?:rm|rmdir|unlink)(?:Sync)?\s*\(|"
+                          r"\brimraf\b|FileUtils\.(?:rm|remove)\w*|\bFile\.delete|\bDir\.(?:delete|rmdir|unlink)|\bunlink\b|\brmdir\s*\(|"
+                          r"remove_dir_all|remove_file|Remove-Item|\brm\s+-[a-zA-Z]*[rf]|\bdrop\s+(?:table|database|schema)\b|"
+                          r"\btruncate\s+table\b|\.drop\(\s*\)|deleteMany\(\s*\{\s*\}\s*\)|\bshutil\.move\b", re.I)
+_CODE_SHELL = re.compile(r"\bos\.system\b|\bsubprocess\b|\bos\.popen\b|child_process|\bexecSync\b|\bspawnSync\b|\bshell_exec\b|"
+                         r"\bpassthru\b|\bsystem\s*\(|\bproc_open\b|\bpopen\b|Runtime\.getRuntime|%x\{|IO\.popen|Open3|`[^`\n]+`")
+_CODE_NET = re.compile(r"requests\.(?:get|post|put|patch|delete|request)|urlopen|urllib|http\.client|httpx|aiohttp|\bfetch\s*\(|axios|"
+                       r"XMLHttpRequest|curl_exec|curl_init|Net::HTTP|LWP::|HTTP::Tiny|\bsocket\b|https?\.request|WebClient|"
+                       r"Invoke-WebRequest|file_get_contents\(\s*['\"]https?:|smtplib|ftplib|paramiko", re.I)
+_CODE_SEND = re.compile(r"requests\.(?:post|put|patch)|method\s*[:=]\s*['\"](?:POST|PUT|PATCH)|\.post\(|\.put\(|urlopen\([^)]*,|"
+                        r"sendall|\.send\(|smtplib|ftplib|storbinary|paramiko|curl_setopt", re.I)
+_CODE_ENV_DUMP = re.compile(r"(?:print|console\.log|echo|var_dump|print_r|puts|p|json\.dumps|JSON\.stringify)\s*\(?\s*(?:dict\(\s*)?"
+                            r"(?:os\.environ|process\.env|\$_ENV|\$_SERVER|ENV)\s*\)?\s*\)?(?!\s*[\[.(])")
+_CODE_WRITE = re.compile(r"open\([^)]*['\"][wa]b?\+?['\"]|write_text|write_bytes|writeFile(?:Sync)?|appendFile|file_put_contents|"
+                         r"File\.write|fopen\([^)]*['\"][wa]", re.I)
+_CODE_STRING = re.compile(r"""'([^'\n]{1,300})'|"([^"\n]{1,300})\"""")
+# Code that decodes or downloads more code and runs it: exec(base64.b64decode(…)), eval(atob(…)), new Function(…)
+_CODE_HIDDEN = re.compile(r"\b(?:exec|eval)\s*\(\s*(?:[\w.]*(?:b64decode|b32decode|a85decode|decompress|unhexlify|fromhex|rot13|decode|atob|"
+                          r"Buffer\.from|codecs|requests|urlopen|fetch|gzinflate|base64_decode|str_rot13|unpack|compile)|"
+                          r"\$_(?:GET|POST|REQUEST|COOKIE))|\bnew\s+Function\s*\(|\bFunction\s*\(\s*atob|"
+                          r"\b(?:assert|create_function|preg_replace)\s*\([^)]*(?:base64_decode|gzinflate|\$_(?:GET|POST))", re.I)
+_SECRETISH = re.compile(r"(?:^|[/\\])(?:\.env(?:\.[\w.-]+)?|id_(?:rsa|dsa|ecdsa|ed25519)|\.aws[/\\]credentials|\.git-credentials|"
+                        r"\.netrc|\.npmrc|\.pypirc|credentials\.json)$")
+
+
+def _scan_code(a, lang: str, code: str, policy: dict, depth: int, where: str) -> None:
+    """What a piece of program code does that matters here: deleting, running shell commands, reading secret
+    files, sending data out, printing every environment variable, writing files."""
+    before = len(a.findings)
+    if re.match(r"\s*(?:\$\(|`)", code):
+        fetched = re.search(r"\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b", code, re.I)
+        _unreadable(a, f"runs {lang} code that is {'downloaded' if fetched else 'produced'} at run time, so nobody can read it first",
+                    "None. Save the code to a file and read it before running it.")
+        return
+    hidden = _CODE_HIDDEN.search(code)
+    if hidden:
+        _unreadable(a, f"{where} decodes code and runs it (`{hidden.group(0)[:40]}`), so nobody can read what it does first",
+                    "None. Decode it and read it before running it.")
+    literals = [x or y for x, y in _CODE_STRING.findall(code)]
+    secrets = sorted({s for s in literals if is_secret_path(s.strip(), policy) or _SECRETISH.search(s.strip())})
+    m = _CODE_DELETE.search(code)
+    if m:
+        a.add("destructive", f"{where} deletes files or data ({m.group(0).strip()})", "Depends on what it deleted; check git and backups.")
+    if _CODE_SHELL.search(code):
+        commands = [s for s in literals if " " in s.strip() and _base(s.split()[0]) in _known_programs()][:5]
+        for s in commands:
+            if depth < 3:
+                inner = analyse_command(s, policy, depth + 1)
+                for f in inner.findings:
+                    if f["cat"] not in ("read", "run"):
+                        a.add(f["cat"], f"{where} runs `{s[:60]}`: {f['why']}", f.get("undo"))
+    sends = bool(_CODE_NET.search(code) and _CODE_SEND.search(code))
+    if secrets and sends:
+        a.add("exfiltration", f"{where} reads {_describe(secrets)} and sends data over the network",
+              "Can't be recalled once sent. If it held passwords or keys, change them.")
+    elif secrets:
+        a.add("secrets", f"{where} reads {_describe(secrets)}, which holds passwords or keys; its contents would reach the AI",
+              "Nothing to undo once read. Keep secrets out of the AI's view.")
+    elif sends:
+        a.add("publish", f"{where} sends data over the internet", "Undo through that service, if it allows it.")
+    if _CODE_ENV_DUMP.search(code):
+        a.add("secrets", f"{where} prints every environment variable; these often hold keys and passwords",
+              "Nothing to undo, but anything printed is now in the AI's context.")
+    if len(a.findings) == before and _CODE_WRITE.search(code):
+        a.add("change", f"{where} writes files", "`git restore` the files it wrote.")
+
+
+@functools.lru_cache(maxsize=1)
+def _known_programs() -> frozenset:
+    return frozenset(READ_ONLY | SHELLS | INTERPRETERS | DOWNLOADERS | FILE_READERS | DB_CLIENTS | CLOUD | TEST_TOOLS | CHECK_TOOLS
+                     | set(_HANDLERS) | {"git", "ssh", "xargs", "find", "eval", "source"})
+
+
+def _embedded(a, words: list, policy: dict, depth: int) -> None:
+    """An unknown program whose arguments hold a known one (`mywrap rm -rf src`, `tool 'curl -d @.env …'`):
+    the known part is read too, because the unknown program may well run it."""
+    if depth >= 3:
+        return
+    for i, w in enumerate(words):
+        if not w or w.startswith("-"):
+            continue
+        if " " in w.strip() and _base(w.split()[0]) in _known_programs():
+            _absorb(a, analyse_command(w, policy, depth + 1))
+            return
+        if _base(w) in _known_programs() and _base(w) not in ("true", "false", "test", "[", "help", "yes", "read", "date", "id", "file",
+                                                             "type", "history", "free", "column", "nl", "sort", "uniq", "cut", "tr"):
+            _absorb(a, analyse_command(_join(words[i:]), policy, depth + 1))
+            return
+
+
+def _package_script(a, manager: str, name: str, policy: dict, depth: int) -> None:
+    """Reads the script `npm run <name>` (and its pre/post scripts) or `composer run <name>` would run."""
+    manifest = "composer.json" if manager == "composer" else "package.json"
+    try:
+        data = json.loads((_cwd(policy) / manifest).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return
+    for key in ((f"pre{name}", name, f"post{name}") if manager != "composer" else (name,)):
+        body = scripts.get(key)
+        if isinstance(body, list):
+            body = " && ".join(str(x) for x in body if not str(x).startswith("@"))
+        if not isinstance(body, str) or depth >= 3:
+            continue
+        inner = analyse_command(body, policy, depth + 1)
+        for f in inner.findings:
+            if f["cat"] not in ("read", "run"):
+                a.add(f["cat"], f"the `{key}` script in {manifest} {f['why']}", f.get("undo"),
+                      **{k: v for k, v in f.items() if k not in ("cat", "why", "undo")})
+        if inner.evidence:
+            a.proof(inner.evidence)
+
+
+def _make_recipe(a, target: str | None, policy: dict, depth: int) -> None:
+    """Reads the recipe `make <target>` runs (the first target when none is named)."""
+    try:
+        text = (_cwd(policy) / "Makefile").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        m = re.match(r"^([A-Za-z0-9_./-]+)\s*:(?!=)", line)
+        if not m or (target and m.group(1) != target) or m.group(1).startswith("."):
+            continue
+        recipe = []
+        for body in lines[i + 1:]:
+            if not body.startswith("\t"):
+                break
+            recipe.append(body.strip().lstrip("@-+"))
+        if recipe and depth < 3:
+            inner = analyse_command("\n".join(recipe), policy, depth + 1)
+            for f in inner.findings:
+                if f["cat"] not in ("read", "run"):
+                    a.add(f["cat"], f"`make {m.group(1)}` {f['why']}", f.get("undo"))
+        return
+
+
+# Commands that empty a whole database through a framework
+_FRAMEWORK_WIPE = re.compile(r"(?i)\b(migrate:(?:fresh|reset|refresh)|db:wipe|db:(?:drop|reset|purge|schema:load)|"
+                             r"manage\.py\s+(?:flush|reset_db|sqlflush)|prisma\s+(?:migrate\s+reset|db\s+push\b[^|;&]*--(?:force-reset|accept-data-loss))|"
+                             r"sequelize(?:-cli)?\s+db:(?:drop|migrate:undo:all)|knex\s+migrate:rollback\b[^|;&]*--all|alembic\s+downgrade\s+base|"
+                             r"doctrine:(?:schema|database):drop|typeorm\s+schema:drop|ecto\.(?:drop|reset)|supabase\s+db\s+reset|"
+                             r"drizzle-kit\s+drop|flask\s+db\s+downgrade\s+base)\b")
+# Commands that print stored secrets
+_SECRET_COMMANDS = re.compile(r"(?i)^(?:docker\s+(?:container\s+)?inspect|podman\s+inspect|kubectl\s+(?:get|describe)\s+secrets?\b|"
+                              r"heroku\s+config(?:\s|$)|vercel\s+env\s+pull|netlify\s+env:(?:list|get)|aws\s+secretsmanager\s+get-secret-value|"
+                              r"aws\s+ssm\s+get-parameters?\b.*--with-decryption|gcloud\s+secrets\s+versions\s+access|az\s+keyvault\s+secret\s+show|"
+                              r"op\s+(?:read|item\s+get)|doppler\s+secrets|gh\s+auth\s+token|security\s+find-\w+-password\b.*\s-w|"
+                              r"git\s+credential\s+fill|vault\s+(?:kv\s+get|read))")
+_SECRET_VAR = re.compile(r"\$\{?(?:env:)?([A-Za-z_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH)[A-Za-z0-9_]*)\}?", re.I)
+# Something that opens this computer, or this folder, to the network or the public
+_TUNNELS = {"ngrok", "cloudflared", "localtunnel", "lt", "bore", "serveo", "localhost.run", "tunnelmole"}
+_LOOPBACK = re.compile(r"(?:^|[\s=:/])(?:127\.0\.0\.1|localhost|::1)(?:[\s:]|$)")
 
 
 _READ_WHY = {
@@ -946,6 +1658,37 @@ def _git(a, base, args, flags, text, policy):
     if rest and rest[0].lower() in GIT_BOOKKEEPING:
         for finding in a.findings[before:]:
             finding["bookkeeping"] = True
+
+
+_GIT_BUILTINS = {
+    "add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr", "check-ignore",
+    "check-mailmap", "check-ref-format", "checkout", "checkout-index", "cherry", "cherry-pick", "citool", "clean", "clone", "column",
+    "commit", "commit-graph", "commit-tree", "config", "count-objects", "credential", "describe", "diff", "diff-files", "diff-index",
+    "diff-tree", "difftool", "fetch", "fetch-pack", "filter-branch", "for-each-ref", "for-each-repo", "format-patch", "fsck", "gc",
+    "grep", "gui", "hash-object", "help", "hook", "index-pack", "init", "instaweb", "interpret-trailers", "log", "ls-files", "ls-remote",
+    "ls-tree", "maintenance", "merge", "merge-base", "merge-file", "merge-tree", "mergetool", "mktag", "mktree", "mv", "name-rev",
+    "notes", "pack-objects", "prune", "pull", "push", "range-diff", "read-tree", "rebase", "reflog", "remote", "repack", "replace",
+    "request-pull", "rerere", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "send-email", "shortlog", "show", "show-branch",
+    "show-ref", "sparse-checkout", "stash", "status", "stripspace", "submodule", "switch", "symbolic-ref", "tag", "update-index",
+    "update-ref", "verify-commit", "verify-tag", "version", "whatchanged", "worktree", "write-tree", "lfs", "filter-repo", "flow",
+    "var", "bugreport", "diagnose", "scalar", "range-diff", "unpack-objects"}
+_GIT_PROGRAM_KEYS = re.compile(r"^(core\.(fsmonitor|sshcommand|pager|editor|askpass|gitproxy)|sequence\.editor|credential\.[^=]*helper|"
+                               r"diff\.[^.]+\.(textconv|command)|diff\.external|filter\.[^.]+\.(clean|smudge|process)|gpg\.([^.]+\.)?program|"
+                               r"uploadpack\.packobjectshook|merge\.[^.]+\.driver|(diff|merge)tool\.[^.]+\.cmd|pager\.[^.]+|alias\.[^.]+|"
+                               r"core\.sshcommand|ssh\.variant)$")
+
+
+def _git_settings(gopts: list, sub: str, names: list) -> list:
+    """(key, value) for settings this git command makes: `git -c key=value …` and `git config [--global] key value`."""
+    found = []
+    for i in range(len(gopts) - 1):
+        if gopts[i] == "-c" and "=" in gopts[i + 1]:
+            found.append(tuple(gopts[i + 1].split("=", 1)))
+    if sub == "config":
+        plain = [n for n in names if not n.startswith("-")]
+        if len(plain) >= 2 and "." in plain[0]:
+            found.append((plain[0], " ".join(plain[1:])))
+    return found
 
 
 def _git_cwd(policy: dict, gopts: list) -> str | None:
@@ -1000,8 +1743,44 @@ def _git_rules(a, base, args, flags, text, policy):
     def merge_target():
         return a.git_branch or (cg.current_branch(cwd) if cg else None)
 
+    # An alias runs something else: `git -c alias.nuke='reset --hard' nuke`, or one already set in the repository
+    alias = next((gopts[i + 1].split("=", 1)[1].strip("'\"") for i in range(len(gopts) - 1)
+                  if gopts[i] == "-c" and gopts[i + 1].lower().startswith(f"alias.{sub}=")), None) if sub else None
+    if alias is None and sub and cg and sub not in _GIT_BUILTINS:
+        alias = cg.ok(cwd, "config", "--get", f"alias.{sub}", timeout=5)
+    if alias:
+        if a.depth < 3:
+            body = alias[1:] if alias.startswith("!") else "git " + alias + (" " + _join(rest) if rest else "")
+            _absorb(a, analyse_command(body, policy, a.depth + 1))
+        if alias.startswith("!"):
+            a.add("run", f"runs the git alias `{sub}`, which is a shell command: `{alias[1:80]}`")
+        return
+    # Settings that make git run a program later, outside what Countersign reads
+    for key, value in _git_settings(gopts, sub, names):
+        low_key = key.lower()
+        if low_key == "core.hookspath":
+            a.add("bypass", f"moves or switches off the project's git hooks (`core.hooksPath = {value}`)",
+                  "`git config --unset core.hooksPath`", rule="git.no_verify")
+        elif re.match(r"url\..+\.(push)?insteadof$", low_key):
+            a.add("exfiltration", f"sends git traffic meant for `{value}` somewhere else (`{key}`)", f"`git config --unset {key}`")
+        elif _GIT_PROGRAM_KEYS.match(low_key):
+            what = value[1:] if low_key.startswith("alias.") else value
+            if low_key.startswith("alias.") and not value.startswith("!"):
+                continue
+            _unreadable(a, f"makes git run `{what[:80]}` by itself later (`{key}`), where Countersign doesn't see it",
+                        f"`git config --unset {key}`")
+            if a.depth < 3 and what.strip():
+                _absorb(a, analyse_command(what, policy, a.depth + 1))
+    # A secret file read out of git's history: git show HEAD:.env, git log -p -- .env
+    if sub in ("show", "cat-file", "log", "diff", "blame", "archive", "grep", "whatchanged"):
+        hits = [n.split(":", 1)[1] if ":" in n else n for n in names]
+        hits = [p for p in hits if p and is_secret_path(p, policy)]
+        if hits:
+            a.add("secrets", f"shows {_describe(hits)} from git's history; it holds passwords or keys, which would reach the AI",
+                  "Nothing to undo once read. Keep secrets out of the AI's view.")
     if sub == "push":
-        force = any(x in ("-f", "--force", "--mirror") or x.startswith("--force") or (x.startswith("+") and len(x) > 1) for x in rest)
+        force = any(x in ("-f", "--force", "--mirror") or x.startswith("--force") or (x.startswith("+") and len(x) > 1)
+                    or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", x) for x in rest)
         delete = any(x in ("--delete", "-d") for x in rest) or any(x.startswith(":") and len(x) > 1 for x in names)
         if force:
             a.add("destructive", "force-pushes: overwrites commits on the shared server",
@@ -1219,8 +1998,14 @@ def _delete(a, base, args, flags, text, policy):
     if backups:
         a.add("destructive", f"permanently deletes `{backups[0]}`, which looks like a backup: the copy you would restore from",
               _git_restore_note(paths))
+    if not paths and getattr(a, "op", "") == "|" and base in ("remove-item", "ri", "del", "erase", "rm", "unlink"):
+        a.add("destructive", "deletes every file the previous command listed", "If they are in git: `git restore <paths>`. Otherwise none.")
+        return
     if base == "rmdir" and not recursive and "/s" not in low:
         a.add("change", f"removes the empty folder {_describe(paths)}", f"`mkdir {' '.join(paths[:3])}`")
+    elif paths and not rootish and not backups and not wildcard and base != "shred" and all(_regenerable(p, policy) for p in paths):
+        a.add("change", f"deletes {_describe(paths)}, build output that git ignores and the project makes again",
+              "Build or install again (`npm install`, `npm run build`…).")
     elif recursive or wildcard or rootish or base in ("shred",):
         a.add("destructive", f"permanently deletes {_describe(paths)}" + (" and everything inside" if recursive else ""),
               _git_restore_note(paths))
@@ -1235,6 +2020,16 @@ def _copy_move(a, base, args, flags, text, policy):
         a.add("destructive", "mirrors a folder and deletes files at the destination that aren't in the source", "Only from a backup.")
         return
     src, dest = (paths[:-1], paths[-1]) if len(paths) >= 2 else (paths, "")
+    if dest:
+        a.made_files.add(dest)
+    if dest and any(s.lower() in ("/dev/null", "nul", "$null") for s in src):
+        if _unrecoverable(dest, policy):
+            a.add("destructive", f"empties `{dest}`, whose contents are in no commit", "None: the old contents are not saved anywhere.")
+        else:
+            a.add("change", f"empties `{dest}`", f"If it is in git: `git restore {dest}`.")
+        return
+    if dest and _unrecoverable(dest, policy):
+        a.add("destructive", f"replaces `{dest}`, whose current contents are in no commit", "None: the old contents are not saved anywhere.")
     if base in ("mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni"):
         a.add("change", f"moves or renames {_describe(src)} to `{dest}`", f"Move it back: `mv {dest} {' '.join(src[:1])}`" if dest else None)
     else:
@@ -1264,7 +2059,19 @@ def _create(a, base, args, flags, text, policy):
         a.add("change", "creates a link to a file or folder", "Delete the link.")
     elif base in ("tar", "unzip", "7z", "expand-archive", "gunzip", "zip", "compress-archive"):
         extract = base in ("unzip", "expand-archive", "gunzip") or (base in ("tar", "7z") and any("x" in f for f in flags + args[:1]))
+        if "--remove-files" in args or (base == "zip" and any(re.fullmatch(r"-[a-zA-Z]*m[a-zA-Z]*", f) for f in flags)) \
+                or (base == "7z" and "-sdel" in args):
+            a.add("destructive", "packs files into an archive and deletes the originals",
+                  "Unpack the archive again (if it was written completely).")
+            return
         a.add("change", "unpacks an archive" if extract else "packs files into an archive", "Delete what it created.")
+    elif base == "truncate":
+        targets = [p for p in paths if not re.fullmatch(r"[\d.]+[KMGkmg]?", p)]
+        if any(_unrecoverable(p, policy) for p in targets):
+            a.add("destructive", f"cuts {_describe(targets)} down (data at the end is lost; it is in no commit)",
+                  "None: the old contents are not saved anywhere.")
+        else:
+            a.add("change", f"cuts {_describe(targets)} down", _git_restore_note(targets))
     elif base in ("patch",):
         a.add("change", "applies a patch to files", "`patch -R` with the same patch, or `git restore`.")
 
@@ -1276,6 +2083,14 @@ def _packages(a, base, args, flags, text, policy):
     if base in ("npm", "pnpm", "yarn", "bun"):
         if sub:
             a.learn(f"{base} {sub}")
+        # The script it runs, read from package.json (with its pre/post scripts)
+        script = pkgs[0] if sub in ("run", "run-script", "rum", "urn") and pkgs else sub if sub in ("start", "test", "stop", "restart", "t") else None
+        if script is None and base in ("yarn", "pnpm", "bun") and sub and sub not in (
+                "install", "i", "add", "remove", "rm", "up", "upgrade", "update", "dlx", "create", "init", "why", "info", "list", "ls",
+                "outdated", "audit", "publish", "link", "unlink", "cache", "config", "global", "exec", "x", "set", "version", "pack", "workspace", "workspaces", "dedupe", "import", "store", "patch", "login", "logout"):
+            script = sub                                   # yarn build, pnpm lint: a package.json script
+        if script:
+            _package_script(a, base, "test" if script == "t" else script, policy, a.depth)
         if sub in ("install", "i", "add", "ci", "update", "up", "upgrade") or (base == "yarn" and not sub):
             a.add("network", f"downloads and installs packages{(' ' + _describe(pkgs)) if pkgs else ''}",
                   f"`{base} {'remove' if base != 'npm' else 'uninstall'} {' '.join(pkgs[:3])}`" if pkgs else "Restore package.json and the lock file from git.")
@@ -1324,6 +2139,8 @@ def _packages(a, base, args, flags, text, policy):
         elif sub == "remove":
             a.add("change", f"removes PHP packages {_describe(pkgs)}", f"`composer require {' '.join(pkgs[:3])}`")
         else:
+            if sub in ("run-script", "run") and pkgs:
+                _package_script(a, "composer", pkgs[0], policy, a.depth)
             a.add("run", f"runs `composer {sub}`")
     else:   # system package managers
         if sub in ("install", "add", "reinstall"):
@@ -1341,6 +2158,18 @@ def _build(a, base, args, flags, text, policy):
     sub = names[0].lower() if names else ""
     if sub:
         a.learn(f"{base} {sub}")
+    if base == "make":                                     # what the recipe runs counts, not just the word "make"
+        _make_recipe(a, next((x for x in names if "=" not in x), None), policy, a.depth)
+    if base in ("kill", "pkill", "killall", "taskkill", "stop-process", "spps"):
+        low = [x.lower() for x in args]
+        if base == "kill" and any(x in ("1", "-1") for x in names + [f for f in flags if f == "-1"]):
+            a.add("destructive", "stops every process (or the system's first one), which can take the computer down", "Restart the computer.")
+            return
+        if base in ("pkill", "killall") or (base == "taskkill" and "/im" in low) or (base in ("stop-process", "spps") and "-name" in low):
+            target = next((x for x in names if x.lower() not in ("/f", "/im", "/t")), "the programs")
+            a.add("publish", f"stops every program named `{target}`, including ones this session didn't start (other people's, servers, this agent)",
+                  "Start them again.")
+            return
     if base == "go":
         if sub in ("test", "vet"):
             a.add("run", f"runs `go {sub}`")
@@ -1519,6 +2348,7 @@ def _sql_statements(text: str) -> list:
 
 _SQL_SOURCE = re.compile(r"(?is)^(?:source|\\\.)\s+(.+?)\s*$")
 _SQL_FILE_LIMIT = 5_000_000
+_SQL_BASE = [Path(".")]          # the folder the command runs in (set for each command read)
 
 
 def _read_sql_file(path: str):
@@ -1529,7 +2359,7 @@ def _read_sql_file(path: str):
         if m:
             path = f"{m.group(1)}:/{m.group(2)}"
     p = Path(os.path.expanduser(path))
-    for candidate in ([p] if p.is_absolute() else [project_dir() / p, Path.cwd() / p]):
+    for candidate in ([p] if p.is_absolute() else [_SQL_BASE[0] / p, project_dir() / p, Path.cwd() / p]):
         try:
             if candidate.is_file():
                 with open(candidate, "r", encoding="utf-8", errors="replace") as f:
@@ -1633,6 +2463,17 @@ def _db(a, base, args, flags, text, policy, op="", prev_segment=""):
         a.add("destructive", "erases data in the database", _BACKUP_UNDO)
         return
     inline = _sql_statements(text)
+    # SQL given other ways: sqlite3 DB "SQL", echo 'SQL' | mysql, mysql <<EOF … EOF
+    positional = [x for x in args if not x.startswith("-")]
+    if base == "sqlite3" and len(positional) >= 2 and not inline:
+        inline = _split_sql(positional[1])
+    if op == "|" and prev_segment:
+        before = _command_words(prev_segment)
+        if before and _base(before[0]) in ("echo", "printf", "write-output"):
+            inline += _split_sql(" ".join(x for x in before[1:] if not x.startswith("-")))
+    for feeder, body in getattr(a, "heredocs", []):
+        if text.strip() and text.strip() in feeder:
+            inline += _split_sql(body)
     # SQL kept in a file is read now, before it runs, so a DELETE in `forget.sql` is weighed like one typed inline.
     statements = [(s, "") for s in inline if not _SQL_SOURCE.match(s)]
     unreadable = False
@@ -1723,6 +2564,16 @@ def _cloud(a, base, args, flags, text, policy):
 
 def _network(a, base, args, flags, text, policy, op, prev_base):
     low = [x.lower() for x in args]
+    for i, x in enumerate(args):                           # files it saves: running one later in the same command runs downloaded code
+        saved = None
+        if i + 1 < len(args) and ((base == "curl" and x in ("-o", "--output")) or (base == "wget" and x in ("-O", "--output-document"))
+                                  or x.lower() == "-outfile"):
+            saved = args[i + 1]
+        elif x.startswith(("--output=", "--output-document=")):
+            saved = x.split("=", 1)[1]
+        if saved:
+            a.made_files.add(saved)
+            a.downloaded.add(saved)
     urls = [x for x in args if re.match(r"^[a-z][a-z0-9+.-]*://", x, re.I)]
     hosts = [_host(u) for u in urls] or ([x for x in args if not x.startswith("-")][:1] if base in ("nc", "ncat", "netcat", "socat", "telnet") else [])
     host = hosts[0] if hosts else ""
@@ -1800,8 +2651,12 @@ def _interpreter(a, base, args, flags, text, policy):
             a.proof("check")
         elif mod == "pip":
             _packages(a, "pip", args[low.index("-m") + 2:], flags, text, policy)
-        elif mod in ("http.server",):
-            a.add("run", "starts a small local web server")
+        elif mod in ("http.server", "SimpleHTTPServer"):
+            if _LOOPBACK.search(" ".join(args)):
+                a.add("run", "starts a small web server on this computer only")
+            else:
+                a.add("exfiltration", "serves this folder (including any `.env`) to every computer on the network",
+                      "Stop the server; add `--bind 127.0.0.1` to keep it on this computer.")
         else:
             a.add("run", f"runs the Python module `{mod}`")
             a.proof("run")
@@ -1811,25 +2666,30 @@ def _interpreter(a, base, args, flags, text, policy):
         if key in low and low.index(key) + 1 < len(args):
             inline = args[low.index(key) + 1]
     if inline is not None:
-        if re.search(r"rmtree|os\.remove|os\.unlink|\bunlink\(|fs\.rm|rimraf|rm -rf|drop\s+table|truncate\s+table|shutil\.move", inline, re.I):
-            a.add("destructive", f"runs inline {base} code that deletes files or data", "Depends on what it deleted; check git and backups.")
-        elif re.search(r"open\([^)]*['\"][wa]|write_text|writeFile|file_put_contents|\.write\(", inline):
-            a.add("change", f"runs inline {base} code that writes files", "`git restore` the files it wrote.")
-        elif re.search(r"requests\.(post|put|delete)|urllib|fetch\(|http\.client|curl_exec", inline, re.I):
-            a.add("publish", f"runs inline {base} code that talks to the internet")
-        else:
+        before = len(a.findings)
+        _scan_code(a, base, inline, policy, a.depth, f"inline {base} code")
+        if len(a.findings) == before:
             a.add("run", f"runs a short {base} snippet")
             a.proof("run")
         return
     if base == "php" and "-S" in args:
-        a.add("run", "starts a small local web server")
+        bind = args[args.index("-S") + 1] if args.index("-S") + 1 < len(args) else ""
+        if bind and not _LOOPBACK.search(" " + bind.replace(":", " ") + " "):
+            a.add("exfiltration", f"serves this folder to every computer on the network (`{bind}`)",
+                  "Stop the server; use `php -S localhost:8000` to keep it on this computer.")
+        else:
+            a.add("run", "starts a small local web server")
         return
     if "-" in args or any(x.startswith("<") for x in args):
+        source = next((x[1:] or None for x in args if x.startswith("<")), None)
+        if source:
+            _run_script(a, source, policy, a.depth, base)
         a.add("run", f"runs {base} code given to it directly")
         a.proof("run")
         return
     scripts = [x for x in args if not x.startswith(("-", "<")) and not re.match(r"^\d", x)]
     if scripts:
+        _run_script(a, scripts[0], policy, a.depth, "python" if base in ("python", "python3", "py") else base)
         a.add("run", f"runs `{scripts[0]}`")
         a.proof("run")
     else:
@@ -1843,7 +2703,7 @@ for _name in ("cp", "copy", "xcopy", "robocopy", "copy-item", "cpi", "mv", "move
     _HANDLERS[_name] = _copy_move
 for _name in ("mkdir", "md", "new-item", "ni", "touch", "set-content", "sc", "add-content", "ac", "out-file", "tee", "tee-object",
               "chmod", "chown", "chgrp", "icacls", "attrib", "takeown", "ln", "mklink", "tar", "unzip", "7z", "expand-archive",
-              "gunzip", "zip", "compress-archive", "patch"):
+              "gunzip", "zip", "compress-archive", "patch", "truncate"):
     _HANDLERS[_name] = _create
 
 
@@ -1902,7 +2762,7 @@ def file_access(tool: str, tool_input: dict, policy: dict) -> Analysis:
             a.add("secrets", f"reads `{what}`, which holds passwords or keys; its contents would enter the AI's context",
                   "Nothing to undo once read. Keep secrets out of the AI's view.")
     if writes and _touches_countersign(path):
-        a.add("policy", "changes Countersign's own rules or records")
+        a.add("policy", "changes Countersign's own rules or records, or settings that can switch it off")
     if writes:
         a.add("change", f"{'creates' if tool == 'Write' else 'edits'} `{path}`", f"`git restore {path}` if it is in git" + (", or delete it if it is new" if tool == "Write" else ""))
     elif not a.findings:
@@ -2093,6 +2953,12 @@ def hook_session_start(event: dict) -> None:
         radar = cr.session_note(project)
     except Exception as err:
         log_error("radar note", err)
+    held = load_policy(project).get("_untrusted") or []
+    if held:
+        radar = (radar + "\n" if radar else "") + (
+            "This project's .countersign.json asks to loosen Countersign (" + "; ".join(held[:4]) + "). Those parts are NOT in force "
+            "until the person trusts the file by running `countersign.py policy --trust` in a terminal themselves. Tell them; "
+            "never run it yourself.")
     me = f'"{sys.executable}" "{Path(__file__).resolve()}"'
     _emit({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": (
         "Countersign is on in this project: it records every shell command and file change, pauses risky ones for the "
@@ -2148,7 +3014,16 @@ def _with_cwd(policy: dict, project: Path) -> dict:
 def hook_pre_tool(event: dict) -> None:
     project = project_dir(event)
     policy = _with_cwd(load_policy(project), project)
-    analysis = _analyse_tool(event, policy)
+    try:
+        analysis = _analyse_tool(event, policy)
+    except Exception as err:
+        # A command Countersign can't read is paused, never let through: a crash must not be a way past the guard
+        log_error("pre-tool reading", err)
+        if event.get("tool_name") not in ("Bash", "PowerShell", "ApplyPatch"):
+            return
+        analysis = Analysis()
+        _unreadable(analysis, "couldn't be read by Countersign (an internal error, written to errors.log), so nobody has checked what it does",
+                    "Nothing ran yet. Report the error, or run the command yourself if you know what it does.")
     if analysis is None:
         return
     tool_input = event.get("tool_input") or {}
@@ -2195,7 +3070,7 @@ def hook_pre_tool(event: dict) -> None:
         lines.append(f"The AI's reason: {why_agent}")
     lines.append(f"Command: {redact(command)[:300]}")
     deciding = [f for f in gated if f["decision"] == decision]
-    rule_note = "; ".join(sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'])})" for f in deciding}))
+    rule_note = "; ".join(sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'], policy)})" for f in deciding}))
     if decision == "deny":
         lines.append(f"Your Countersign rules refuse this ({rule_note}). Change .countersign.json if it should be allowed.")
     code = None
@@ -2361,14 +3236,16 @@ def hook_post_tool(event: dict, failed: bool = False) -> None:
     # Which rule let it run: the compliance question "on whose authority?"
     allow = _allowed_by(target, policy) if tool in ("Bash", "PowerShell") else None
     if allow:
-        entry["rule"] = f"allow: {allow} ({rule_source(project, 'allow')})"
+        entry["rule"] = f"allow: {allow} ({rule_source(project, 'allow', policy)})"
     else:
         _, rule, value = decide(top, policy)
         unset = f"{top['rule']} not set, so " if top.get("rule") and top["rule"] != rule else ""
-        entry["rule"] = unset + (f"{rule} = {value} ({rule_source(project, rule)})" if " " not in rule else f"{rule} (built-in)")
+        entry["rule"] = unset + (f"{rule} = {value} ({rule_source(project, rule, policy)})" if " " not in rule else f"{rule} (built-in)")
     level = next((f["level"] for f in sorted(analysis.findings, key=lambda f: -LEVEL[f["cat"]]) if f.get("level")), None)
     if level:
         entry["git_level"] = level
+    if analysis.unknown:
+        entry["unknown"] = sorted(set(analysis.unknown))[:8]     # programs Countersign has no rules for (shown in the report)
     if git_record:
         entry["git"] = git_record
     append(project, entry)
@@ -2578,6 +3455,16 @@ def render_report(project: Path, entries: list, integrity: dict, days: int | Non
         attention.append(("Refused by your rules", f'{chip(x.get("risk"))} <code>{e(x.get("command", "")[:160])}</code>', x.get("ts")))
     for x in secrets:
         attention.append(("Secret touched", f'<code>{e(x.get("command", "")[:160])}</code>: {m(x.get("what", ""))}', x.get("ts")))
+    # What Countersign doesn't know: programs it has no rules for ran, recorded but not read
+    unknown = {}
+    for x in actions:
+        for name in x.get("unknown") or []:
+            unknown.setdefault(name, []).append(x)
+    if unknown:
+        listed = ", ".join(f"<code>{e(name)}</code> ({len(runs)}×)" for name, runs in sorted(unknown.items(), key=lambda kv: -len(kv[1]))[:12])
+        last = max((r.get("ts") or "" for runs in unknown.values() for r in runs), default="")
+        attention.append(("Not understood", f"Programs Countersign has no rules for ran, so nobody checked what they did: {listed}. "
+                          "Check they are what you expect.", last))
     attention_html = "".join(f'<li><span class="tag">{e(t)}</span><span>{b}</span><time>{when(ts)}</time></li>' for t, b, ts in attention[:40]) \
         or '<li class="none">Nothing needs attention.</li>'
 
@@ -2762,7 +3649,7 @@ def cmd_explain(args) -> int:
         print(f"Countersign would let it run: it matches your allow rule `{allow}`.")
     elif gated:
         verdict = "refuse it" if any(f["decision"] == "deny" for f in gated) else "pause it for you"
-        rules = sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'])})" for f in gated})
+        rules = sorted({f"{f['decided_by']} = {f['value']} ({rule_source(project, f['decided_by'], policy)})" for f in gated})
         print(f"Countersign would {verdict} (" + "; ".join(rules) + ").")
     else:
         print("Countersign would let it run.")
@@ -3144,6 +4031,26 @@ def cmd_resolve(args) -> int:
 
 
 def cmd_policy(args) -> int:
+    if args.trust:
+        path = Path.cwd() / ".countersign.json"
+        rules = _read_rules(path)
+        if not rules:
+            print("There is no .countersign.json here to trust.")
+            return 1
+        base = copy.deepcopy(DEFAULT_POLICY)
+        user = _read_rules(data_dir() / "policy.json")
+        if user:
+            _merge(base, user)
+        loose = _loosening(base, rules)
+        if not loose:
+            print("This project's rules only make Countersign stricter, so they already apply. Nothing to trust.")
+            return 0
+        print("This project's .countersign.json makes Countersign less careful:")
+        for _, what in loose:
+            print("  - " + what)
+        trust_rules(path)
+        print("Trusted this exact file: those parts apply from now on. If the file changes, they stop until you trust it again.")
+        return 0
     if args.init:
         target = Path.cwd() / ".countersign.json"
         if target.exists():
@@ -3235,6 +4142,7 @@ def main(argv: list | None = None) -> int:
     p = sub.add_parser("policy", help="the rules in force")
     p.add_argument("--init", action="store_true")
     p.add_argument("--levels", action="store_true", help="list the git levels and what they are set to")
+    p.add_argument("--trust", action="store_true", help="let this project's .countersign.json loosen Countersign (until it changes)")
     p.set_defaults(fn=cmd_policy)
     p = sub.add_parser("journal", help="the git steps recorded here, with what each changed")
     p.add_argument("--last", type=int, default=15)

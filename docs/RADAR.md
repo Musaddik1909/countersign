@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Musaddik1909/countersign/radar@v0.4.0
+      - uses: Musaddik1909/countersign/radar@v0.5.0
         with:
           fail-on: breaks             # red job when two pull requests will break a branch together
 ```
@@ -42,7 +42,7 @@ pull-request-radar:
   variables:
     GIT_DEPTH: 0
   script:
-    - git clone --depth 1 --branch v0.4.0 https://github.com/Musaddik1909/countersign.git /tmp/countersign
+    - git clone --depth 1 --branch v0.5.0 https://github.com/Musaddik1909/countersign.git /tmp/countersign
     - python /tmp/countersign/bin/countersign.py radar --source refs --out radar.html --summary radar.md --fail-on breaks
   artifacts:
     when: always
@@ -65,7 +65,7 @@ steps:
     fetchDepth: 0
     persistCredentials: true
   - script: |
-      git clone --depth 1 --branch v0.4.0 https://github.com/Musaddik1909/countersign.git $(Agent.TempDirectory)/countersign
+      git clone --depth 1 --branch v0.5.0 https://github.com/Musaddik1909/countersign.git $(Agent.TempDirectory)/countersign
       python3 $(Agent.TempDirectory)/countersign/bin/countersign.py radar --source refs --base main \
         --out $(Build.ArtifactStagingDirectory)/radar.html --fail-on breaks
     displayName: Pull-request radar

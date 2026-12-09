@@ -98,6 +98,7 @@
           "description": "For a git step: what it changed (`changes.refs`: ref -> [before, after]; `changes.head`; `changes.stash`), and the snapshots of uncommitted work it threw away. Lets a tool undo the step.",
           "properties": { "repo": { "type": "string" }, "sub": { "$ref": "#/$defs/text" }, "changes": { "type": "object" }, "snapshot": { "type": "object" } }
         },
+        "unknown": { "type": "array", "items": { "type": "string" }, "description": "Programs the producer has no rules for: they ran unchecked." },
         "undo_of": { "anyOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }], "description": "The receipt this action undid." },
         "approval": {
           "type": "object",

@@ -39,7 +39,15 @@ project, and `.countersign.json` in the project folder. `countersign.py policy` 
 | `record_prompts` | Keep the first 160 characters of each request in the ledger (secrets blanked). |
 
 The gates are `destructive`, `exfiltration`, `secrets`, `publish`, `policy` and `bypass` (skipping the project's
-own checks: `--no-verify`, `HUSKY=0`, `core.hooksPath`).
+own checks: `--no-verify`, `HUSKY=0`, `core.hooksPath`). `"unreadable": "ask" | "deny" | "off"` decides commands
+Countersign can't read (a program name built at run time, `eval "$…"`, `… | sh`, code that decodes itself, a
+command too long to read in time); left out, it follows the `destructive` gate.
+
+**What a project's file may do.** `.countersign.json` in the project can always make Countersign stricter. The
+parts that loosen it (a gate or git level set lower, `allow`, `not_secret_files`, `unreadable: off`, `git.journal`
+or `git.snapshots` false, `proof_check` false) apply only after the person runs `countersign.py policy --trust` in
+that folder, and only for that exact file: when the file changes, they stop until it is trusted again. Your own
+`~/.countersign/policy.json` is always trusted.
 
 ## Git
 
