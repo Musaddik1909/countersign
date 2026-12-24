@@ -48,6 +48,11 @@ It looks for:
 
 Each kind can be turned off in the settings, where a **Try it** box shows what would be found in any text.
 
+The key formats and the words that mark a number as an ID (Aadhaar, Aadhar, आधार, card, passport, voter ID, A/c no and
+the rest), with how close before the number they must be, are data, not code: `key_formats` and `id_labels` in
+`bin/countersign_knowledge.json`. The checks themselves (Verhoeff, Luhn, the GSTIN check character, the shapes of the
+numbers) stay in code, since they are fixed rules from the issuers.
+
 ## "Check this"
 
 Select a sentence in an answer and a **Check this** button appears; or right-click it and choose **Ask the
@@ -122,7 +127,7 @@ Not yet in the Chrome Web Store or Edge Add-ons. To install from this folder:
 node --test browser/tests/detect.test.js browser/tests/record.test.js browser/tests/sites.test.js
 node browser/tests/e2e.cjs                      # drives a real browser; needs Playwright and Edge (or CS_BROWSER=chromium)
 python -m unittest discover -s tests -p test_browser.py   # from the repository root; COUNTERSIGN_E2E=1 adds the browser run
-python browser/tools/build_keys.py              # after changing key_formats in bin/countersign_knowledge.json
+python browser/tools/build_keys.py              # after changing key_formats or id_labels in bin/countersign_knowledge.json
 ```
 
 The browser test serves its own pages from `127.0.0.1` and loads a test copy of the extension that also runs

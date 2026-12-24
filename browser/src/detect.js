@@ -7,7 +7,7 @@
   const api = factory(node ? require('./keys.js') : root.CountersignKeys);
   if (node) module.exports = api;
   else root.CountersignDetect = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (KEY_FORMATS) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (KNOWN) {
   'use strict';
 
   // What the person can turn on and off. `risk` uses the Agent Receipt categories (spec/README.md).
@@ -23,7 +23,15 @@
   };
 
   const LIST_SIZE = 5;            // this many different email addresses (or phone numbers) make a list worth asking about
-  const NEAR = 48;                // how far before a number its label may be ("Aadhaar no.: …")
+  // What marks a number as an ID ("my Aadhaar is …") and how far before it the word may be: from the knowledge
+  // file (bin/countersign_knowledge.json, id_labels), made into keys.js by browser/tools/build_keys.py. That build
+  // refuses a missing or empty list; if one were missing anyway, numbers needing that word are not asked about.
+  const LABELS = (KNOWN && KNOWN.idLabels) || {};
+  const NEAR = Number.isInteger(LABELS.near) ? LABELS.near : 0;
+  function words(name) {
+    const list = Array.isArray(LABELS[name]) ? LABELS[name].filter(function (w) { return typeof w === 'string' && w; }) : [];
+    return list.length ? list.map(function (w) { return '(?:' + w + ')'; }).join('|') : '(?!)';
+  }
   const MAX_TEXT = 5000000;       // longer text is checked in its first 5 million characters
 
   // ── checksums ───────────────────────────────────────────────────────────────────────────────────
@@ -132,16 +140,17 @@
     return re.test(text.slice(Math.max(0, start - NEAR), start));
   }
 
-  const KEY_RULES = (KEY_FORMATS || []).map(function (f) {
+  const KEY_RULES = ((KNOWN && KNOWN.keyFormats) || []).map(function (f) {
     return { what: f.what, hide: f.hide || 'match', re: new RegExp(f.pattern, 'g' + (f.flags || '')) };
   });
 
-  const AADHAAR_WORD = /\ba{1,2}dhaa?r|uidai|\buid\b|आधार/i;     // Aadhaar, Aadhar, Adhar, Adhaar, आधार
-  const CARD_WORD = /\bcard\b|\bcc\b|कार्ड/i;
-  const VID_WORD = /\bvid\b|virtual\s*id|वीआयडी|वीआईडी/i;
-  const PASSPORT_WORD = /passport|पासपोर्ट/i;
-  const VOTER_WORD = /voter|\bepic\b|election\s*(?:card|id)|मतदार|मतदाता/i;
-  const DL_WORD = /driving\s*licen[cs]e|\bd\.?l\.?\s*(?:no|number|#)|licen[cs]e\s*(?:no|number|#)|वाहन\s*चालक|ड्रायव्हिंग|ड्राइविंग/i;
+  const AADHAAR_WORD = new RegExp(words('aadhaar'), 'i');
+  const VID_WORD = new RegExp(words('virtual_id'), 'i');
+  const CARD_WORD = new RegExp(words('card'), 'i');
+  const PASSPORT_WORD = new RegExp(words('passport'), 'i');
+  const VOTER_WORD = new RegExp(words('voter_id'), 'i');
+  const DL_WORD = new RegExp(words('driving_license'), 'i');
+  const ACCOUNT = '(?:' + words('bank_account') + ')(?:\\s*(?:' + words('number_words') + '))?\\s*[:.\\-]?\\s*([0-9]{9,18})(?![0-9])';
 
   const TEST_CARDS = new Set([
     '4242424242424242', '4111111111111111', '4012888888881881', '4000056655665556', '4000000000000002',
@@ -291,7 +300,7 @@
     }
 
     if (on.bank) {
-      const acct = /(?:\ba\/c|\bacct|\baccount|खाते|खाता)(?:\s*(?:no\.?|number|num|#|क्रमांक|नंबर))?\s*[:.\-]?\s*([0-9]{9,18})(?![0-9])/gi;
+      const acct = new RegExp(ACCOUNT, 'gi');
       while ((m = acct.exec(text)) !== null) {
         if (distinct(m[1]) <= 2) continue;
         const start = m.index + m[0].length - m[1].length;
@@ -303,7 +312,7 @@
       const labelled = [
         [/\b[A-Z][0-9]{7}\b/g, PASSPORT_WORD, 'a passport number', '[passport number removed]'],
         [/\b[A-Z]{3}[0-9]{7}\b/g, VOTER_WORD, 'a voter ID number', '[voter ID removed]'],
-        [/\b[A-Z]{2}[0-9]{2}[ -]?(?:19|20)[0-9]{2}[0-9]{7}\b/g, DL_WORD, 'a driving license number', '[driving license number removed]'],
+        [/\b[A-Z]{2}[0-9]{2}[ -]?(?:19|20)[0-9]{2}[ -]?[0-9]{7}\b/g, DL_WORD, 'a driving license number', '[driving license number removed]'],
       ];
       labelled.forEach(function (rule) {
         const re = rule[0];

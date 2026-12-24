@@ -862,5 +862,60 @@
         "hide": "password"
       }
     ]
+  },
+  "id_labels": {
+    "_about": "Words that mark a number as a personal ID, for the browser extension (browser/src/keys.js is made from this by browser/tools/build_keys.py; run it after a change). A number of the right shape counts when one of these comes shortly before it, within `near` characters: \"my Aadhaar is ...\", \"Passport No. ...\". For Aadhaar, Virtual ID and card numbers the word is enough even when the check digit is wrong, since a mistyped number still gives most of it away; without the word they must pass their check. `bank_account` words must come right before the number, optionally followed by one of `number_words`. Each entry is a regular expression, matched without regard to case, that must work in JavaScript and Python: no inline flags.",
+    "near": 48,
+    "aadhaar": [
+      "\\ba{1,2}dhaa?r",
+      "uidai",
+      "\\buid\\b",
+      "आधार"
+    ],
+    "virtual_id": [
+      "\\bvid\\b",
+      "virtual\\s*id",
+      "वीआयडी",
+      "वीआईडी"
+    ],
+    "card": [
+      "\\bcard\\b",
+      "\\bcc\\b",
+      "कार्ड"
+    ],
+    "passport": [
+      "passport",
+      "पासपोर्ट"
+    ],
+    "voter_id": [
+      "voter",
+      "\\bepic\\b",
+      "election\\s*(?:card|id)",
+      "मतदार",
+      "मतदाता"
+    ],
+    "driving_license": [
+      "driving\\s*licen[cs]e",
+      "\\bd\\.?l\\.?\\s*(?:no|number|#)",
+      "licen[cs]e\\s*(?:no|number|#)",
+      "वाहन\\s*चालक",
+      "ड्रायव्हिंग",
+      "ड्राइविंग"
+    ],
+    "bank_account": [
+      "\\ba/c",
+      "\\bacct",
+      "\\baccount",
+      "खाते",
+      "खाता"
+    ],
+    "number_words": [
+      "no\\.?",
+      "number",
+      "num",
+      "#",
+      "क्रमांक",
+      "नंबर"
+    ]
   }
 }

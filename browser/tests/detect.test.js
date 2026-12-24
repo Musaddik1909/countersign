@@ -114,6 +114,32 @@ test('Aadhaar numbers', () => {
   assert.deepEqual(kinds('VID: ' + vid), ['an Aadhaar Virtual ID']);
 });
 
+test('the words that mark an ID come from the knowledge file', () => {
+  const K = require('../src/keys.js');
+  for (const name of ['aadhaar', 'virtual_id', 'card', 'passport', 'voter_id', 'driving_license', 'bank_account', 'number_words']) {
+    assert.ok(Array.isArray(K.idLabels[name]) && K.idLabels[name].length, name + ' is missing');
+  }
+  assert.ok(Number.isInteger(K.idLabels.near) && K.idLabels.near > 0);
+  // Load the detector the way the browser does, with changed words: a new word counts, a removed list asks nothing
+  const vm = require('node:vm');
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'detect.js'), 'utf8');
+  const load = (labels) => {
+    const ctx = { CountersignKeys: { keyFormats: K.keyFormats, idLabels: labels } };
+    vm.createContext(ctx);
+    vm.runInContext(src, ctx);
+    const detect = ctx.CountersignDetect;
+    return (text) => Array.from(detect.scan(text).findings, (f) => f.what);     // arrays from this test's own realm
+  };
+  const added = load(Object.assign({}, K.idLabels, { aadhaar: K.idLabels.aadhaar.concat(['pehchaan']) }));
+  assert.deepEqual(added('pehchaan 435645674567'), ['an Aadhaar number']);
+  assert.deepEqual(D.scan('pehchaan 435645674567').findings, []);
+  const without = Object.assign({}, K.idLabels);
+  delete without.passport;
+  assert.deepEqual(load(without)('Passport No. K1234567'), []);
+  assert.deepEqual(load(Object.assign({}, K.idLabels, { near: 3 }))('my Aadhaar is 435645674567'), []);   // too far away
+  assert.deepEqual(load(K.idLabels)('my Aadhaar is 435645674567'), ['an Aadhaar number']);
+});
+
 test('PAN and GSTIN', () => {
   assert.deepEqual(kinds('PAN ABCPE1234F'), ['a PAN']);
   assert.deepEqual(kinds('ABCDE1234F'), []);              // the usual example: D isn't a holder type
@@ -140,6 +166,7 @@ test('card numbers', () => {
 });
 
 test('labelled IDs and bank accounts', () => {
+  assert.deepEqual(kinds('DL no MH12 2015 1234567'), ['a driving license number']);     // written with spaces
   assert.deepEqual(kinds('Passport No. K1234567'), ['a passport number']);
   assert.deepEqual(kinds('K1234567'), []);
   assert.deepEqual(kinds('Voter ID: ABC1234567'), ['a voter ID number']);

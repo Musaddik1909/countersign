@@ -1,6 +1,7 @@
 """Tests for the browser extension (browser/): its key list stays the plugin's, its record is the plugin's format,
 and its own unit tests pass. The browser itself is driven by browser/tests/e2e.cjs (run it with
 COUNTERSIGN_E2E=1, or on its own with node); it needs Playwright and Edge or Chromium."""
+import importlib.util
 import json
 import os
 import shutil
@@ -47,6 +48,26 @@ class BrowserExtension(unittest.TestCase):
     def test_key_list_is_made_from_the_knowledge_file(self):
         done = subprocess.run([sys.executable, str(BROWSER / "tools" / "build_keys.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_id_label_words_are_checked_before_they_reach_the_extension(self):
+        spec = importlib.util.spec_from_file_location("build_keys", BROWSER / "tools" / "build_keys.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        good = cs._KNOW["id_labels"]
+        self.assertEqual(build.id_labels({"id_labels": good})["aadhaar"], good["aadhaar"])
+        broken = [
+            {},                                                  # no id_labels at all
+            {"id_labels": {**good, "passport": []}},             # an empty list
+            {"id_labels": {k: v for k, v in good.items() if k != "card"}},   # a list taken out
+            {"id_labels": {**good, "aadhaar": ["aadh(aar"]}},    # a pattern that doesn't compile
+            {"id_labels": {**good, "aadhaar": ["(?i)aadhaar"]}}, # an inline flag JavaScript can't read
+            {"id_labels": {**good, "near": 0}},                  # a distance no label could meet
+            {"id_labels": {**good, "near": "48"}},
+            {"id_labels": {**good, "pan_card": ["pan"]}},        # a list the extension doesn't read
+        ]
+        for data in broken:
+            with self.assertRaises(SystemExit, msg=json.dumps(data, ensure_ascii=False)[:120]):
+                build.id_labels(data)
 
     def test_plugin_and_extension_share_the_key_list(self):
         formats = cs._KNOW["key_formats"]["formats"]
