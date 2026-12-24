@@ -136,7 +136,8 @@
     return { what: f.what, hide: f.hide || 'match', re: new RegExp(f.pattern, 'g' + (f.flags || '')) };
   });
 
-  const AADHAAR_WORD = /aadh?aa?r|adhaar|uidai|\buid\b|आधार/i;
+  const AADHAAR_WORD = /\ba{1,2}dhaa?r|uidai|\buid\b|आधार/i;     // Aadhaar, Aadhar, Adhar, Adhaar, आधार
+  const CARD_WORD = /\bcard\b|\bcc\b|कार्ड/i;
   const VID_WORD = /\bvid\b|virtual\s*id|वीआयडी|वीआईडी/i;
   const PASSPORT_WORD = /passport|पासपोर्ट/i;
   const VOTER_WORD = /voter|\bepic\b|election\s*(?:card|id)|मतदार|मतदाता/i;
@@ -148,6 +149,19 @@
     '2223003122003222', '378282246310005', '371449635398431', '6011111111111117', '6011000990139424',
     '3056930009020004', '36227206271667', '3566002020360505', '6200000000000005', '4917610000000000',
     '6070000000000000', '6521000000000000', '5123456789012346', '4000000000000010']);
+
+  // 1234 5678 9012 and the like: a made-up example, not someone's number
+  function sequential(d) {
+    let up = true, down = true;
+    for (let i = 1; i < d.length; i++) {
+      const step = (d.charCodeAt(i) - d.charCodeAt(i - 1) + 10) % 10;
+      if (step !== 1) up = false;
+      if (step !== 9) down = false;
+    }
+    return up || down;
+  }
+
+  const MISTYPED = ' (its check digit is wrong: maybe mistyped)';
 
   function cardBrandOk(d) {
     if (/^3[47]/.test(d)) return d.length === 15;
@@ -231,16 +245,20 @@
       const vid = /(?<![0-9]|[0-9][ -])[0-9]{4}([ -]?)[0-9]{4}\1[0-9]{4}\1[0-9]{4}(?![0-9]|[ -][0-9])/g;
       while ((m = vid.exec(text)) !== null) {
         const d = m[0].replace(/[ -]/g, '');
-        if (nearBefore(text, m.index, VID_WORD) && verhoeff(d)) add('aadhaar', 10, 'an Aadhaar Virtual ID', m.index, m.index + m[0].length, '[Virtual ID removed]', 'VID ending ' + d.slice(-4));
+        if (!nearBefore(text, m.index, VID_WORD) || distinct(d) <= 2 || sequential(d)) continue;
+        add('aadhaar', 10, 'an Aadhaar Virtual ID', m.index, m.index + m[0].length, '[Virtual ID removed]', 'VID ending ' + d.slice(-4) + (verhoeff(d) ? '' : MISTYPED));
       }
-      // Aadhaar: 12 digits, the first 2-9, Verhoeff check digit; written 4-4-4, or in text that mentions Aadhaar
-      const labelled = AADHAAR_WORD.test(text);
-      const aad = /(?<![0-9]|[0-9][ -])[2-9][0-9]{3}([ -]?)[0-9]{4}\1[0-9]{4}(?![0-9]|[ -][0-9])/g;
+      // Aadhaar: 12 digits. Given as an Aadhaar number ("my Aadhaar is …"): asked about even if its check digit is
+      // wrong, since a mistyped number still gives most of it away. Otherwise it must start 2-9, pass the Verhoeff
+      // check and be written 4-4-4, or sit in text that mentions Aadhaar.
+      const mentioned = AADHAAR_WORD.test(text);
+      const aad = /(?<![0-9]|[0-9][ -])[0-9]{4}([ -]?)[0-9]{4}\1[0-9]{4}(?![0-9]|[ -][0-9])/g;
       while ((m = aad.exec(text)) !== null) {
         const d = m[0].replace(/[ -]/g, '');
-        if (!verhoeff(d) || distinct(d) <= 2) continue;
-        if (!m[1] && !labelled) continue;      // twelve digits in a row could be anything; in text about Aadhaar they aren't
-        add('aadhaar', 11, 'an Aadhaar number', m.index, m.index + m[0].length, 'XXXX XXXX ' + d.slice(-4), 'XXXX XXXX ' + d.slice(-4));
+        if (distinct(d) <= 2 || sequential(d)) continue;
+        const valid = /^[2-9]/.test(d) && verhoeff(d);
+        if (!(nearBefore(text, m.index, AADHAAR_WORD) || (valid && (m[1] || mentioned)))) continue;
+        add('aadhaar', 11, 'an Aadhaar number', m.index, m.index + m[0].length, 'XXXX XXXX ' + d.slice(-4), 'XXXX XXXX ' + d.slice(-4) + (valid ? '' : MISTYPED));
       }
     }
 
@@ -265,8 +283,10 @@
       const card = /(?<![0-9A-Za-z]|[0-9][ -])[0-9](?:[ -]?[0-9]){12,18}(?![0-9A-Za-z]|[ -][0-9])/g;
       while ((m = card.exec(text)) !== null) {
         const d = m[0].replace(/[ -]/g, '');
-        if (!cardGroupsOk(m[0]) || !cardBrandOk(d) || !luhn(d) || TEST_CARDS.has(d) || distinct(d) <= 2) continue;
-        add('card', 14, 'a card number', m.index, m.index + m[0].length, '[card ending ' + d.slice(-4) + ']', '•••• ' + d.slice(-4));
+        if (!cardGroupsOk(m[0]) || !cardBrandOk(d) || TEST_CARDS.has(d) || distinct(d) <= 2 || sequential(d)) continue;
+        const valid = luhn(d);
+        if (!valid && !nearBefore(text, m.index, CARD_WORD)) continue;     // given as a card number: asked about even if mistyped
+        add('card', 14, 'a card number', m.index, m.index + m[0].length, '[card ending ' + d.slice(-4) + ']', '•••• ' + d.slice(-4) + (valid ? '' : MISTYPED));
       }
     }
 

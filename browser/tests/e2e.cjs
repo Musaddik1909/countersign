@@ -278,6 +278,17 @@ const KEY6 = 'ghp_' + rnd(36, 61);
     expect((await sent()).pop() === 'pay with [card ending 0366] please', JSON.stringify(await sent()));
   });
 
+  await check('an Aadhaar number typed by hand after "my Aadhaar is" pauses on Enter, even with a wrong check digit', async () => {
+    await typeIn('#composer', 'my Aadhaar is 435645674567');
+    await page.locator('#composer').press('Enter');
+    await dialog().waitFor();
+    const text = await dialog().innerText();
+    expect(/an Aadhaar number/.test(text) && /mistyped/.test(text), text);
+    await choose('Hide them and send');
+    await settle();
+    expect((await sent()).pop() === 'my Aadhaar is XXXX XXXX 4567', JSON.stringify(await sent()));
+  });
+
   await check('the send button pauses too; "go back" keeps the message', async () => {
     await typeIn('#composer', 'PAN ABCPE1234F');
     await page.click('#send');
@@ -561,6 +572,11 @@ const KEY6 = 'ghp_' + rnd(36, 61);
     for (const secret of [KEY, KEY2, 'Raksun@2024', 'ABCPE1234F', '4532 0151', 'Zx81pqLm77', 'ABC1234567']) expect(!all.includes(secret), 'the record holds ' + secret);
     const types = state.receipts.map((r) => r.type);
     expect(types[0] === 'session', 'first: ' + types[0]);
+    for (let i = 0; i + 1 < state.receipts.length; i++) {
+      const r = state.receipts[i], next = state.receipts[i + 1];
+      if (r.type === 'session') expect(Date.parse(r.ts) <= Date.parse(next.ts), 'session ' + r.ts + ' starts after ' + next.type + ' ' + next.ts);
+    }
+    expect(!all.includes('435645674567'), 'the record holds the typed Aadhaar number');
     expect(types.includes('gate') && types.includes('action') && types.includes('declined'), types.join(','));
     const gate = state.receipts.find((r) => r.type === 'gate');
     expect(gate.host === '127.0.0.1' && gate.decision === 'ask' && /an API key/.test(gate.what), JSON.stringify(gate));

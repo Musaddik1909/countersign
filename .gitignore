@@ -5,3 +5,5 @@ evals/results/
 benchmark/results/
 VISION.md
 browser/dist/
+# records exported from the browser extension (your own; never commit them)
+countersign-browser-*.json

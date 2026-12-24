@@ -95,7 +95,20 @@ test('Aadhaar numbers', () => {
   assert.deepEqual(kinds('Aadhaar no: ' + AADHAAR), ['an Aadhaar number']);         // …unless the text is about Aadhaar
   assert.deepEqual(kinds('name,aadhaar\nRam,' + AADHAAR), ['an Aadhaar number']);
   const bad = AADHAAR.slice(0, 11) + ((Number(AADHAAR[11]) + 1) % 10);
-  assert.deepEqual(kinds('Aadhaar ' + bad.slice(0, 4) + ' ' + bad.slice(4, 8) + ' ' + bad.slice(8)), []);   // fails the check digit
+  const badSpaced = bad.slice(0, 4) + ' ' + bad.slice(4, 8) + ' ' + bad.slice(8);
+  assert.deepEqual(kinds('ID ' + badSpaced), []);                                    // fails the check digit, no label
+  const mistyped = D.scan('my Aadhaar is ' + badSpaced).findings;                    // given as an Aadhaar number: asked anyway
+  assert.deepEqual(mistyped.map((f) => f.what), ['an Aadhaar number']);
+  assert.match(mistyped[0].hint, /mistyped/);
+  // a number typed by hand after the label, in the spellings people use
+  for (const t of ['my Aadhaar is 435645674567', 'my aadhar is 435645674567', 'adhar no 4356 4567 4567', 'Adhaar: 435645674567',
+    'AADHAAR CARD NO. 4356 4567 4567', 'मेरा आधार 435645674567', 'माझा आधार क्रमांक 435645674567', 'UID 435645674567']) {
+    assert.deepEqual(kinds(t), ['an Aadhaar number'], t);
+  }
+  assert.deepEqual(kinds('Adarsh 435645674567'), []);                                // a name, not the label
+  assert.deepEqual(kinds('radar 435645674567'), []);
+  assert.deepEqual(kinds('Aadhaar 1234 5678 9012'), []);                             // the usual made-up example
+  assert.deepEqual(kinds('Aadhaar format: 0000 0000 0000'), []);
   assert.deepEqual(kinds('ID 1' + AADHAAR.slice(1, 4) + ' ' + AADHAAR.slice(4, 8) + ' ' + AADHAAR.slice(8)), []); // can't start with 0 or 1
   const vid = withVerhoeff('912345678901234');
   assert.deepEqual(kinds('VID: ' + vid), ['an Aadhaar Virtual ID']);
@@ -117,7 +130,10 @@ test('card numbers', () => {
   assert.deepEqual(kinds('card ' + CARD.replace(/(\d{4})(?=\d)/g, '$1-')), ['a card number']);
   assert.equal(D.scan(CARD).findings[0].replace, '[card ending ' + CARD.slice(-4) + ']');
   assert.deepEqual(kinds('test card 4242 4242 4242 4242'), []);
-  assert.deepEqual(kinds('card ' + CARD.slice(0, 15) + ((Number(CARD[15]) + 1) % 10)), []);          // fails Luhn
+  const badCard = CARD.slice(0, 15) + ((Number(CARD[15]) + 1) % 10);
+  assert.deepEqual(kinds('order ' + badCard), []);                                                     // fails Luhn, no label
+  assert.deepEqual(kinds('my card is ' + badCard), ['a card number']);                                 // given as a card: asked anyway
+  assert.match(D.scan('my card is ' + badCard).findings[0].hint, /mistyped/);
   assert.deepEqual(kinds('id ' + CARD + '1234'), []);                                                   // part of a longer number
   assert.deepEqual(kinds('1234 ' + CARD.replace(/(\d{4})(?=\d)/g, '$1 ')), []);                        // …even with spaces
   assert.deepEqual(kinds('card ' + CARD.slice(0, 4) + ' ' + CARD.slice(4, 9) + ' ' + CARD.slice(9)), []); // not grouped like a card

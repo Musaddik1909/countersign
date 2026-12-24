@@ -49,7 +49,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══

@@ -26,8 +26,9 @@ function withRecord(change) {
   return run;
 }
 
-// Each browser run is one session in the record, opened by a `session` receipt
-async function sessionId(state) {
+// Each browser run is one session in the record, opened by a `session` receipt. `since` is when the first thing
+// recorded in it happened (a pause box is recorded once answered), so the session never starts after it.
+async function sessionId(state, since) {
   let id = null;
   try { id = (await chrome.storage.session.get('cs_session')).cs_session; } catch (err) { id = null; }
   const last = state.receipts[state.receipts.length - 1];
@@ -37,7 +38,8 @@ async function sessionId(state) {
     try { await chrome.storage.session.set({ cs_session: id }); } catch (err) { /* kept for this wake-up only */ }
   }
   if (!state.receipts.some(function (r) { return r.type === 'session' && r.session === id; })) {
-    await R.append(state, { type: 'session', session: id, source: 'countersign-browser', mode: null,
+    const now = new Date();
+    await R.append(state, { type: 'session', ts: R.nowIso(since && since < now ? since : now), session: id, source: 'countersign-browser', mode: null,
       browser: (navigator.userAgentData && navigator.userAgentData.brands || []).map(function (b) { return b.brand; }).filter(function (b) { return !/Not.A.Brand/i.test(b); }).join(', ') || 'Chromium' });
   }
   return id;
@@ -57,9 +59,10 @@ async function onDecision(msg, sender) {
   const host = hostOf(sender);
   const site = text(msg.site, 60);
   const by = settings.name.trim() || 'the person at the browser';
-  const asked = Number.isFinite(msg.askedAt) ? new Date(msg.askedAt) : new Date();
+  const now = Date.now();
+  const asked = new Date(Number.isFinite(msg.askedAt) && msg.askedAt <= now ? msg.askedAt : now);
   await withRecord(async function (state) {
-    const session = await sessionId(state);
+    const session = await sessionId(state, asked);
     const command = VERBS[msg.action] + ' ' + host;
     const gate = await R.append(state, { type: 'gate', ts: R.nowIso(asked), session: session, tool: 'browser', decision: 'ask', risk: risk,
       command: command, what: found.join(', '), undo: null, site: site, host: host,

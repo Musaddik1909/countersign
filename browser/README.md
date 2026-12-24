@@ -39,10 +39,10 @@ It looks for:
 |---|---|
 | Keys and tokens | Formats that give them away: OpenAI and Anthropic (`sk-…`), GitHub, GitLab, AWS, Google, Slack, Stripe, npm, PyPI, Hugging Face, SendGrid, Shopify, DigitalOcean, Telegram, private key blocks, login tokens (JWT, `Bearer …`), web addresses with a password in them. The list is the plugin's own (`bin/countersign_knowledge.json`, `key_formats`) |
 | Passwords and secret settings | `NAME=value`, `"name": "value"` or `name: value` where the name says secret (`DB_PASSWORD`, `clientSecret`, `API_KEY`) and the value isn't a stand-in like `<your key>`, `${X}` or `changeme` |
-| Aadhaar numbers | 12 digits starting 2 to 9 with a valid Verhoeff check digit, written 4-4-4 or in text that mentions Aadhaar; Virtual IDs (16 digits) when labelled |
+| Aadhaar numbers | 12 digits starting 2 to 9 with a valid Verhoeff check digit, written 4-4-4 or in text that mentions Aadhaar. A number given as one ("my Aadhaar is …", Aadhar, Adhar, आधार, UID) is asked about even if its check digit is wrong, since a mistyped number still gives most of it away. Virtual IDs (16 digits) when labelled |
 | PAN | `AAAPA1234A` shape with a real holder type in the fourth place |
 | GSTIN | State code, a PAN inside, and a valid check character |
-| Card numbers | 13 to 19 digits with a valid Luhn check and a real card prefix; well-known test cards are ignored |
+| Card numbers | 13 to 19 digits with a valid Luhn check and a real card prefix, or labelled as a card even if the check fails; well-known test cards are ignored |
 | Bank accounts, passport, voter ID, driving license | Only when labelled ("A/c no", "Passport No.", "Voter ID", "Driving license no") |
 | Lists of contacts | Five or more different email addresses or phone numbers (one address on its own is not asked about) |
 
