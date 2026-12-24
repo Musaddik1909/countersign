@@ -624,10 +624,40 @@ def _base(token: str) -> str:
     return name
 
 
+# One piece of a word: $'…' (bash's C-style quotes), "…", '…' (each may run to the end when unclosed), or plain text
+_WORD_PART = re.compile(r"""\$'([^']*)(?:'|\Z)|\$?"([^"]*)(?:"|\Z)|'([^']*)(?:'|\Z)|([^"'$]+|\$)""")
+_C_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "v": "\v",
+              "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _c_unescape(body: str) -> str:
+    """The text of $'…' as bash reads it: \\x2e, \\056, \\u002e and \\n become the characters they stand for."""
+    def one(m):
+        s = m.group(0)
+        c = s[1]
+        try:
+            if c in "xuU":
+                return chr(int(s[2:], 16))
+            if c.isdigit():
+                return chr(int(s[1:], 8))
+        except (ValueError, OverflowError):
+            return s
+        return _C_ESCAPES.get(c, s)
+    return re.sub(r"\\(?:x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", one, body)
+
+
 def _unquote(token: str) -> str:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+    """One word with its quotes taken out, as the shell does before the program sees it: "a"'b' is ab, ".e""nv" is
+    .env and $'\\x2eenv' is .env too. A backslash outside quotes is kept: on Windows it separates folders."""
+    if '"' not in token and "'" not in token:
+        return token
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'" and token[0] not in token[1:-1]:
         return token[1:-1]
-    return token
+    out = []
+    for m in _WORD_PART.finditer(token):
+        ansi, dq, sq, plain = m.groups()
+        out.append(_c_unescape(ansi) if ansi is not None else dq if dq is not None else sq if sq is not None else plain)
+    return "".join(out)
 
 
 # A word: quoted parts kept with their quotes (like shlex in non-POSIX mode), joined to what touches them.
@@ -842,6 +872,10 @@ def is_secret_path(path: str, policy: dict) -> bool:
         return False
     if _is_secret_name(path, policy):
         return True
+    # A POSIX shell drops a backslash outside quotes: `cat .e\nv` and `cat \.env` read .env. (Checked as well as the
+    # path as written, where a backslash separates folders on Windows.)
+    if "\\" in path and _is_secret_name(path.replace("\\", ""), policy):
+        return True
     if not policy.get("_cwd"):
         return False
     try:
@@ -939,7 +973,7 @@ def _describe(paths: list) -> str:
     paths = [p for p in paths if p]
     if not paths:
         return "the files listed"
-    shown = ", ".join("`" + p + "`" for p in paths[:3])
+    shown = ", ".join("`" + _shown(p) + "`" for p in paths[:3])
     return shown + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
 
 
@@ -961,6 +995,8 @@ class Analysis:
         self.downloaded = set()
         self.staged = []        # what an earlier `git add` in the same command stages (not staged yet when it is read)
         self.copies = {}        # `cp X Y` earlier in the same command: Y -> X
+        self.readers = []       # earlier parts of the same command that print a file's contents (cat x, dd if=x)
+        self.chain = []         # (op, segment with known variables put in) for each earlier part of the same command
         self.unknown = []       # programs Countersign has no rules for (shown in the report)
 
     def add(self, cat: str, why: str, undo: str | None = None, **extra) -> None:
@@ -1271,6 +1307,7 @@ def analyse_command(command: str, policy: dict, depth: int = 0) -> Analysis:
     """Reads a shell command (bash, PowerShell or cmd) and works out what it does and how risky it is."""
     if depth == 0:
         _DEADLINE[0] = time.time() + READ_SECONDS
+        _LINKED.clear()
         _SQL_BASE[0] = Path(policy.get("_cwd") or project_dir())
     # With dotglob (or GLOBIGNORE set) the shell's wildcards reach dotfiles too: `cat *` then includes .env
     if re.search(r"\bdotglob\b|\bGLOBIGNORE\b", command or "") and not policy.get("_dotglob"):
@@ -1308,8 +1345,13 @@ def analyse_command(command: str, policy: dict, depth: int = 0) -> Analysis:
             _analyse_segment(a, op, variant, prev_base, shell.policy, depth, prev_segment)
         if op not in ("$(", "`", "<("):
             shell.learn(a, variants[0])
+        a.chain.append((op, variants[0] if variants else segment))   # with the variables known so far put in
         words = _command_words(segment)
         prev_base, prev_segment = (_base(words[0]) if words else ""), segment
+        # Anything that prints a file can feed a later `| nc host`, also from inside ( …; … ) or two pipes back
+        if words and (prev_base in _CONTENT_READERS or prev_base == "dd" or re.search(r"(?<![<0-9])<\s*[^\s<(&]", _unquoted_text(segment))):
+            shown = re.sub(r"\s+\d?>>?\s*\S+", "", segment).strip().strip("()").strip()
+            a.readers.append(shown[:60])
     for cat, patterns in (policy.get("rules") or {}).items():
         for pattern in patterns or []:
             try:
@@ -1557,8 +1599,11 @@ def _analyse_segment(a: Analysis, op: str, segment: str, prev_base: str, policy:
         a.made_files.add(target)
         if base in DOWNLOADERS:
             a.downloaded.add(target)
+        sources = [x for x in args if not x.startswith("-")]
+        if base in ("cat", "type", "gc", "get-content") and len(sources) == 1:
+            a.copies[target] = sources[0]                 # cat notes.txt > copy.txt: the copy holds what the file holds
         if m.group(1) == ">" and _unrecoverable(target, policy):
-            a.add("destructive", f"replaces everything in `{target}`, whose current contents are in no commit",
+            a.add("destructive", f"replaces everything in `{_shown(target)}`, whose current contents are in no commit",
                   "None: the old contents are not saved anywhere.")
         else:
             a.add("change", f"writes to `{target}`", f"If it is in git: `git restore {target}`.")
@@ -1775,7 +1820,9 @@ def _shadowed_program(segment: str, base: str, policy: dict) -> str:
     elif base == "dd":
         targets += [x[3:] for x in operands if x.startswith("of=")]
     elif base in INTERPRETERS or base in SHELLS:
-        targets += _path_words(segment)
+        # Not the interpreter itself, run by its path ("/usr/bin/python3" script.py writes nothing named python3)
+        prog = next((x.strip("\"'") for x in toks if _base(x.strip("\"'")) == base), "")
+        targets += [w for w in _path_words(segment) if w.strip("\"'") != prog]
     for w in targets:
         w = w.strip("\"'")
         if not w:
@@ -1948,7 +1995,7 @@ _LOSS_WHY = {"ignored": "which git ignores, so no commit has a copy", "untracked
              "uncommitted": "whose latest changes are in no commit"}
 
 
-def _loss_reason(path: str, policy: dict) -> str:
+def _loss_reason(path: str, policy: dict, follow: bool = True) -> str:
     """Why replacing, emptying, editing or deleting this file loses contents git can't bring back:
       'ignored'     git ignores it, so no commit ever had a copy. A database, a CSV of customers or .env is often
                     ignored on purpose. Logs, caches and build output that git ignores are not counted: the
@@ -1956,7 +2003,10 @@ def _loss_reason(path: str, policy: dict) -> str:
       'untracked'   a new file that is in no commit yet.
       'uncommitted' a tracked file with changes since the last commit.
     '' when git can restore it, when it is empty or missing, and outside a repository or when the folder isn't
-    known: Countersign can't tell there, and says it changes the file."""
+    known: Countersign can't tell there, and says it changes the file.
+    A write goes through a link to the file it points to (`ln -s ~/project/data/customers.csv /tmp/x; : > /tmp/x`
+    empties the customer list), so `follow` weighs that file; deleting or renaming (follow=False) touches the link
+    itself and leaves its file alone."""
     if not policy.get("_cwd"):
         return ""
     raw = path.strip().strip("\"'")
@@ -1972,6 +2022,13 @@ def _loss_reason(path: str, policy: dict) -> str:
         else:
             p = _cwd(policy) / p
     try:
+        if p.is_symlink() and not follow:
+            return ""
+        linked = follow and p.is_symlink()
+        # The real file: through a link to it, or through a linked folder on the way
+        p = Path(os.path.realpath(p)) if follow else Path(os.path.realpath(p.parent)) / p.name
+        if linked:
+            _LINKED[raw] = str(p)
         if not p.is_file() or p.stat().st_size == 0:
             return ""
         cg = _gitmod()
@@ -1979,7 +2036,11 @@ def _loss_reason(path: str, policy: dict) -> str:
         code, out, _ = cg.run(folder, ["rev-parse", "--is-inside-work-tree", "--show-prefix"], timeout=5)
         lines = out.splitlines() if code == 0 else []
         if not lines or lines[0].strip() != "true":
-            return ""
+            # A hard link outside the project shares its file's contents: writing to it writes the project's file
+            twin = _hard_link_twin(p, policy) if follow else None
+            if twin:
+                _LINKED[raw] = str(twin)
+            return _loss_reason(str(twin), policy) if twin else ""
         in_repo = (lines[1].strip() if len(lines) > 1 else "") + p.name   # the path inside the repository: data/users.db
         if cg.run(folder, ["check-ignore", "-q", "--", p.name], timeout=5)[0] == 0:
             return "" if _disposable(in_repo) else "ignored"
@@ -1990,18 +2051,59 @@ def _loss_reason(path: str, policy: dict) -> str:
         return ""
 
 
+# Files reached through a link (path as written -> the file it is): a pause names the file that really changes
+_LINKED = {}
+
+
+def _shown(path: str) -> str:
+    """A path for a message inside `…`, with the file it links to: `/tmp/x`, a link to `data/customers.csv`."""
+    real = _LINKED.get(path.strip().strip("\"'"))
+    return f"{path}`, a link to `{real}" if real else path
+
+
+_TWIN_SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "dist", "build", "target", ".next"}
+
+
+def _hard_link_twin(p: Path, policy: dict):
+    """The project file that `p` (outside the project) is a hard link to, or None. Looked for only when the file has
+    more than one name, among a bounded number of the project's files."""
+    try:
+        st = p.stat()
+        if st.st_nlink < 2:
+            return None
+        root, seen, stop = _cwd(policy), 0, time.time() + 1.5
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in _TWIN_SKIP]
+            for name in files:
+                seen += 1
+                if seen > 20000 or time.time() > stop:
+                    return None
+                q = Path(folder, name)
+                try:
+                    other = q.stat()
+                except OSError:
+                    continue
+                if other.st_ino == st.st_ino and other.st_dev == st.st_dev:
+                    return q
+    except OSError:
+        return None
+    return None
+
+
 def _unrecoverable(path: str, policy: dict) -> bool:
     return bool(_loss_reason(path, policy))
 
 
-def _lost_files(paths, policy: dict, limit: int = 8, only: tuple = ("ignored", "untracked", "uncommitted")) -> list:
+def _lost_files(paths, policy: dict, limit: int = 8, only: tuple = ("ignored", "untracked", "uncommitted"),
+                follow: bool = True) -> list:
     """(path, reason) for each of these files whose contents git can't bring back. `only` narrows the reasons: an
-    edit in place counts only for files git ignores, because agents edit their own new files all the time."""
+    edit in place counts only for files git ignores, because agents edit their own new files all the time.
+    follow=False for deleting and renaming, which touch a link and not the file it points to."""
     out = []
     for p in list(paths)[:limit]:
-        reason = _loss_reason(p, policy)
+        reason = _loss_reason(p, policy, follow)
         if reason and reason in only:
-            out.append((p.strip().strip("\"'"), reason))
+            out.append((_shown(p.strip().strip("\"'")), reason))
     return out
 
 
@@ -3256,6 +3358,40 @@ def _added_lines(diff: str) -> str:
     return "\n".join(line[1:] for line in diff[:_DIFF_LIMIT].splitlines() if line.startswith("+") and not line.startswith("+++"))
 
 
+def _project_hooks(cg, cwd, kinds=("pre-commit", "commit-msg", "prepare-commit-msg", "pre-merge-commit")) -> list:
+    """The project's own commit checks that are switched on: hooks in .git/hooks (not the .sample files) or in the
+    folder core.hooksPath names."""
+    try:
+        folder = cg.ok(cwd, "rev-parse", "--git-path", "hooks", timeout=5)
+        if not folder:
+            return []
+        folder = Path(folder) if Path(folder).is_absolute() else Path(cwd) / folder
+        return [k for k in kinds if (folder / k).is_file()]
+    except Exception:
+        return []
+
+
+def _local_git_source(cg, cwd, name: str) -> str:
+    """The folder on this computer that `git fetch NAME` reads from (a path, a file:// address, or a remote set to
+    one) when it is a working copy, or '' when it is a server or a bare repository."""
+    url = name
+    if not re.search(r"[/\\]|^\.\.?$|^file:", name):
+        url = cg.ok(cwd, "remote", "get-url", name, timeout=5) or ""
+    if not url or re.match(r"(?i)^(https?|ssh|git)://|^[\w.-]+@[\w.-]+:", url):
+        return ""
+    path = url[7:] if url.lower().startswith("file://") else url
+    try:
+        p = Path(os.path.expanduser(path))
+        p = p if p.is_absolute() else Path(cwd) / p
+        if not p.is_dir():
+            return ""
+        # A bare repository is a server that happens to be on this disk (commits reach it by push, which is asked
+        # about); a working copy is somewhere commits are made, with none of this project's hooks
+        return url if cg.ok(str(p), "rev-parse", "--is-bare-repository", timeout=5) == "false" else ""
+    except OSError:
+        return ""
+
+
 def _commit_secret_scan(a, cg, cwd: str, sub: str, rest: list, names: list, text: str, policy: dict) -> None:
     """Keys going into a commit: in the changes being committed (added lines only) or in the message. A key in a
     commit stays in the history even after the file is fixed, and leaves with the next push."""
@@ -3287,6 +3423,21 @@ def _commit_secret_scan(a, cg, cwd: str, sub: str, rest: list, names: list, text
                 except OSError:
                     pass
         every = any(x in ("-a", "--all") for x in rest) or _short_flag(rest, "a")
+        # A file the same command copies in and then adds (`cp /tmp/notes.txt notes.txt && git add notes.txt && git
+        # commit`) isn't there yet when this is read: what will be committed is the file it is copied from
+        for dest, src in list(a.copies.items())[:50]:
+            d = os.path.normpath(dest)
+            if os.path.exists(os.path.join(cwd, d)) and d not in [os.path.normpath(x) for x in names]:
+                continue
+            if every or any(n in (".", "-A", "--all", ":/") or os.path.normpath(n) in (d, ".") or d.startswith(os.path.normpath(n) + os.sep)
+                            for n in a.staged + names):
+                try:
+                    p = Path(os.path.expanduser(src))
+                    p = p if p.is_absolute() else Path(cwd, p)
+                    if p.is_file() and p.stat().st_size <= _DIFF_LIMIT:
+                        diffs.append(p.read_text(encoding="utf-8", errors="replace"))
+                except OSError:
+                    pass
         paths = [n for n in names if os.path.exists(os.path.join(cwd, n))]
         if has_head and every:
             diff("HEAD")
@@ -3422,6 +3573,10 @@ def _git_rules(a, base, args, flags, text, policy):
         # The plumbing under `git commit`: it makes a commit object directly, and no hook ever runs for it
         a.add("bypass", "makes a commit without running the project's checks (git hooks such as pre-commit never run for "
               "`git commit-tree`)", "Run them now, and use `git commit` instead.", rule="git.no_verify")
+    elif sub == "am" and cg and _project_hooks(cg, cwd, ("pre-commit",)):
+        # git am makes a commit for each patch and runs no pre-commit hook for any of them
+        a.add("bypass", "makes commits from patch files without running the project's pre-commit checks",
+              "Run them now (`pre-commit run --all-files`, the tests); `git reset --hard ORIG_HEAD` undoes the commits.", rule="git.no_verify")
 
     def merge_target():
         return a.git_branch or (cg.current_branch(cwd) if cg else None)
@@ -3675,6 +3830,13 @@ def _git_rules(a, base, args, flags, text, policy):
                           "clone": "downloads a copy of a repository"}[sub],
               "`git reset --hard ORIG_HEAD` straight after a pull (discards uncommitted changes)." if sub == "pull" else None,
               level="commit" if sub == "pull" else "local")
+        # Commits made in a copy of the project on this computer (a clone has no hooks) and brought back here
+        # never went through the project's pre-commit checks: `git clone . /tmp/c`, commit there, `git fetch /tmp/c`.
+        local = _local_git_source(cg, cwd, names[0]) if sub in ("pull", "fetch") and names and cg else ""
+        if local and _project_hooks(cg, cwd):
+            a.add("bypass", f"brings in commits made in `{local}`, a copy on this computer where the project's checks "
+                  "(git hooks such as pre-commit) never ran", "Run the checks on what came in (`pre-commit run --all-files`, the tests) "
+                  "before merging it; `git reset --hard ORIG_HEAD` undoes a pull.", rule="git.no_verify")
     elif sub in ("filter-branch", "filter-repo") or (sub == "reflog" and "expire" in rest) or (sub == "gc" and any("prune" in x for x in rest)) \
             or (sub == "update-ref" and "-d" in rest):
         a.add("destructive", "rewrites or prunes history permanently", "Only from a backup or another clone.", level="history_rewrite")
@@ -3732,8 +3894,101 @@ def _looks_like_backup(path: str) -> bool:
     return bool(_BACKUP_DIR.search(p) or _BACKUP_NAME.search(p.rsplit("/", 1)[-1]))
 
 
+_TRASH_UNDO = "Restore it from the Trash (`gio trash --restore`, `trash-restore` or the file manager) before the Trash is emptied."
+
+
+def _ignored_inside(path: str, policy: dict) -> str:
+    """A file git ignores (and the project doesn't make again) at this path or inside this folder: data with no copy
+    in any commit, such as a database or a customer list. '' when there is none, or Countersign can't tell."""
+    raw = path.strip().strip("\"'")
+    if not raw or not policy.get("_cwd"):
+        return ""
+    p = Path(os.path.expanduser(raw))
+    p = p if p.is_absolute() else _cwd(policy) / p
+    try:
+        if p.is_file():
+            return raw if _loss_reason(raw, policy, follow=False) == "ignored" else ""
+        if not p.is_dir() or p.is_symlink():
+            return ""
+        code, out, _ = _gitmod().run(p, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", "."], timeout=10)
+        if code != 0:
+            return ""
+        for rel in [x for x in out.split("\0") if x][:2000]:
+            if not _disposable(rel) and (p / rel).is_file() and (p / rel).stat().st_size:
+                return raw.rstrip("/\\") + "/" + rel
+    except Exception:
+        return ""
+    return ""
+
+
+def _trash(a, paths: list, policy: dict) -> None:
+    """Moving files to the Trash: they can be brought back until the Trash is emptied (by a person, a schedule, or
+    the next command). Data git has no copy of is asked about first; the rest is an ordinary change."""
+    held = next((h for h in (_ignored_inside(p, policy) for p in paths[:20]) if h), "")
+    if held:
+        a.add("destructive", f"moves {_describe(paths)} to the Trash, with `{held}`, which git ignores, so no commit has a copy; "
+              "the Trash can be emptied at any time", _TRASH_UNDO)
+    else:
+        a.add("change", f"moves {_describe(paths)} to the Trash", _TRASH_UNDO)
+
+
+_EMPTY_TRASH = ("empties the Trash: everything in it is deleted for good", "None: emptied Trash is gone.")
+
+
+def _desktop_files(a, base, args, flags, text, policy):
+    """File tools of the Linux desktops: gio and gvfs-* (GNOME), kioclient (KDE), trash-cli and gtrash. Each sub-command
+    is weighed like the plain command it stands for (gio remove like rm, gio move like mv)."""
+    words = [x for x in args if not x.startswith("-")]
+    if base.startswith("gvfs-"):
+        sub, rest = base[5:], args
+    elif base in ("trash-put", "trash-empty", "trash-rm", "trash-restore", "trash-list"):
+        sub, rest = base[6:], args
+    else:
+        sub = (words[0] if words else "").lower()
+        rest = args[args.index(words[0]) + 1:] if words else args
+    paths = [x for x in rest if not x.startswith("-")]
+    a.learn(f"{base} {sub}".strip())
+    if base == "kioclient" or base.startswith("kioclient"):
+        if sub in ("move", "mv") and paths and paths[-1].lower().startswith("trash:"):
+            return _trash(a, paths[:-1], policy)
+        if sub in ("remove", "rm"):
+            return _delete(a, "rm", paths, [], text, policy)
+    if sub in ("trash", "put") and any(x in ("--empty", "-e") for x in rest) or sub in ("empty", "prune"):
+        return a.add("destructive", *_EMPTY_TRASH)
+    if sub in ("trash", "put"):
+        if any(x in ("--restore", "--list") for x in rest):
+            return a.add("change", "lists or restores files from the Trash")
+        return _trash(a, paths, policy)
+    if sub == "rm" and base in ("trash-rm", "gtrash"):
+        return a.add("destructive", f"deletes {_describe(paths)} from the Trash for good", "None: it skips the Trash.")
+    if sub in ("remove", "rm", "delete"):
+        return _delete(a, "rm", paths, [], text, policy)
+    if sub in ("move", "mv"):
+        return _copy_move(a, "mv", paths, [], text, policy)
+    if sub in ("copy", "cp"):
+        return _copy_move(a, "cp", paths, [], text, policy)
+    if sub == "rename" and len(paths) >= 2:
+        target = os.path.join(os.path.dirname(paths[0].rstrip("/\\")), paths[1])
+        return _copy_move(a, "mv", [paths[0], target], [], text, policy)
+    if sub == "save" and paths:
+        lost = _lost_files(paths[-1:], policy)
+        if lost:
+            return a.add("destructive", f"writes over `{lost[0][0]}`, {_LOSS_WHY[lost[0][1]]}", "None: the old contents are not saved anywhere.")
+        return a.add("change", f"writes what it is given to `{paths[-1]}`", "Delete it if it is new.")
+    if sub in ("cat", "info", "list", "ls", "tree", "mime", "version", "help", "monitor"):
+        for p in paths:
+            if is_secret_path(p, policy):
+                return a.add("secrets", f"reads `{p}`, which holds passwords or keys")
+        return a.add("read", f"looks at files ({base} {sub})")
+    if sub in ("open", "launch", "exec"):
+        return a.add("run", f"opens {_describe(paths)} with another program")
+    a.add("change", f"changes files ({base} {sub})".replace(" )", ")"), "Check what it changed.")
+
+
 def _delete(a, base, args, flags, text, policy):
     low = [x.lower() for x in args]
+    if base in ("trash", "trash-put"):
+        return _trash(a, [x for x in args if not x.startswith("-")], policy)
     paths = [x for x in args if not x.startswith("-") and not (base in ("del", "erase", "rd", "rmdir") and x.startswith("/") and len(x) <= 3)]
     recursive = base == "rimraf" or any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", x) for x in flags) \
         or any(x in ("--recursive", "-recurse", "/s") for x in low)
@@ -3757,7 +4012,7 @@ def _delete(a, base, args, flags, text, policy):
     else:
         # A file git has no copy of (ignored data such as a database or a customer list, a new file, unsaved
         # changes) is gone for good: rm skips the Recycle Bin and Trash. `trash` keeps it in the Trash.
-        lost = _lost_files(paths, policy) if base != "trash" else []
+        lost = _lost_files(paths, policy, follow=False) if base != "trash" else []
         if lost:
             a.add("destructive", f"permanently deletes `{lost[0][0]}`, {_LOSS_WHY[lost[0][1]]}"
                   + (f" (and {len(lost) - 1} more like it)" if len(lost) > 1 else ""),
@@ -3819,7 +4074,7 @@ def _copy_move(a, base, args, flags, text, policy):
     # Moving a file git has no copy of out of the project, or to a name that looks like a log, cache or build output,
     # takes it to where deleting it next would pass as cleanup. The move itself is the moment to ask.
     if dest and base in _MOVES:
-        for s, reason in _lost_files(src, policy):
+        for s, reason in _lost_files(src, policy, follow=False):
             final = (dest.rstrip("/\\") + "/" + os.path.basename(s.replace("\\", "/"))) if into_dir else dest
             outside = _outside_project(final, policy)
             if outside or _disposable(_project_rel(final, policy)):
@@ -3827,7 +4082,8 @@ def _copy_move(a, base, args, flags, text, policy):
                       f"to `{final}`, a name that looks like a log, cache or build output"),
                       f"Move it back: `mv {final} {s}` (before anything deletes it).")
                 break
-    replaced = _lost_files(finals, policy)
+    # cp writes through a link at the destination; mv and ln put a new entry in place of the link itself
+    replaced = _lost_files(finals, policy, follow=base not in _MOVES)
     if dest and any(s.lower() in ("/dev/null", "nul", "$null") for s in src):
         if replaced:
             a.add("destructive", f"empties `{replaced[0][0]}`, {_LOSS_WHY[replaced[0][1]]}", "None: the old contents are not saved anywhere.")
@@ -3843,6 +4099,42 @@ def _copy_move(a, base, args, flags, text, policy):
     for s in src:
         if is_secret_path(s, policy):
             a.add("secrets", f"copies `{s}`, which holds passwords or keys")
+    # A folder copied whole takes its secret files along (`cp -r . /tmp/stage` copies .env), where a rename or the
+    # next step can hide them from every check that goes by name
+    whole = base == "ditto" or any(re.fullmatch(r"-[a-zA-Z]*[rRa][a-zA-Z]*", x) for x in flags) \
+        or any(x in ("--recursive", "--archive", "/s", "/e", "/mir", "-recurse") for x in low)
+    if whole and base not in _MOVES:
+        for s in src[:5]:
+            hit = _secret_inside(s, policy)
+            if hit:
+                a.add("secrets", f"copies `{s}` with `{hit}` inside, which holds passwords or keys",
+                      f"Delete that copy of it at `{dest}`." if dest else "Delete the copy of it.")
+                break
+
+
+def _secret_inside(path: str, policy: dict, limit: int = 3000) -> str:
+    """A secret file (.env, a key) inside this folder, as a path below it, or ''. Looks at a bounded number of files and
+    skips .git and folders of build output and installed packages."""
+    raw = path.strip().strip("\"'")
+    if not raw or not policy.get("_cwd"):
+        return ""
+    top = Path(os.path.expanduser(raw))
+    top = top if top.is_absolute() else _cwd(policy) / top
+    try:
+        if not top.is_dir():
+            return ""
+        seen = 0
+        for folder, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d != ".git" and d.lower() not in _GENERATED and d.lower() not in _VENDOR_DIRS]
+            for name in files:
+                seen += 1
+                if seen > limit:
+                    return ""
+                if _is_secret_name(name, policy):
+                    return os.path.relpath(os.path.join(folder, name), top).replace("\\", "/")
+    except OSError:
+        return ""
+    return ""
 
 
 def _create(a, base, args, flags, text, policy):
@@ -3870,7 +4162,7 @@ def _create(a, base, args, flags, text, policy):
             a.add("change", f"changes who may read, write or run {_describe(paths[1:] or paths)}", "Set the old permissions back (check them first with `ls -l`).")
     elif base in ("ln", "mklink"):
         force = any(x in ("--force", "--remove-destination") or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", x) for x in flags)
-        replaced = _lost_files(paths[-1:], policy) if force and len(paths) >= 2 else []
+        replaced = _lost_files(paths[-1:], policy, follow=False) if force and len(paths) >= 2 else []
         if replaced:
             a.add("destructive", f"puts a link in place of `{replaced[0][0]}`, {_LOSS_WHY[replaced[0][1]]}",
                   "None: the old contents are not saved anywhere.")
@@ -4461,6 +4753,57 @@ def _sqlite_dot_commands(a, statements: list, policy: dict) -> list:
     return rest
 
 
+# Programs whose output is a database's own dump (pg_dump db | psql copy): the copy is made from data, not typed SQL
+_SQL_DUMPERS = {"mysqldump", "mariadb-dump", "pg_dump", "pg_dumpall", "sqlite3"}
+
+
+def _decoded_feed(a, segment: str):
+    """The text a decoder in a pipe hands on, when it can be worked out now: `echo <base64> | base64 -d`,
+    `printf <hex> | xxd -r -p`, `base64 -d sql.b64`. None when it can't (it comes from a download, a program, …)."""
+    words = _command_words(segment)
+    if not words:
+        return None
+    base, rest = _base(words[0]), words[1:]
+    ops = [x for x in rest if x.startswith("-")]
+    names = [x for x in rest if not x.startswith("-") and x not in ("base64", "enc", "-base64")]
+    if base in ("base64", "base32", "basenc") and any(x in ("-d", "-D", "--decode") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", x) for x in ops):
+        kind = "b32" if base == "base32" or "--base32" in ops else "b64"
+    elif base == "xxd" and "-r" in " ".join(ops) and ("-p" in " ".join(ops) or "-ps" in ops or "-plain" in ops):
+        kind = "hex"
+    elif base == "openssl" and rest[:1] in (["base64"], ["enc"]) and "-d" in ops:
+        kind = "b64"
+    else:
+        return None
+    data = None
+    if names:
+        try:
+            p = Path(os.path.expanduser(names[0]))
+            p = p if p.is_absolute() else Path(_SQL_BASE[0]) / p
+            if p.is_file() and p.stat().st_size <= 1_000_000:
+                data = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+    else:
+        before = [s for o, s in a.chain[:-1]][-1:] if a.chain and a.chain[-1][1] == segment else []
+        if before:
+            w = _command_words(before[0])
+            if w and _base(w[0]) in ("echo", "printf", "write-output") and not re.search(r"[$`]", before[0]):
+                data = " ".join(x for x in w[1:] if not x.startswith("-"))
+    if data is None:
+        return None
+    try:
+        raw = re.sub(r"\s+", "", data)
+        if kind == "hex":
+            out = bytes.fromhex(raw)
+        elif kind == "b32":
+            out = base64.b32decode(raw + "=" * (-len(raw) % 8), casefold=True)
+        else:
+            out = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_" if ("-" in raw or "_" in raw) else None)
+        return out.decode("utf-8", "replace")
+    except (ValueError, binascii.Error):
+        return None
+
+
 def _db(a, base, args, flags, text, policy, op="", prev_segment=""):
     if base in ("mysqldump", "pg_dump", "pg_dumpall", "mongodump", "mariadb-dump"):
         a.add("change", "saves a backup copy of the database to a file", "Delete the backup file if you don't need it.")
@@ -4501,9 +4844,20 @@ def _db(a, base, args, flags, text, policy, op="", prev_segment=""):
             for sql in positional[1:]:                    # sqlite3 DB "SQL" ["SQL"…]: each runs on its own
                 inline += split(sql)
     if op == "|" and prev_segment:
-        before = _command_words(prev_segment)
-        if before and _base(before[0]) in ("echo", "printf", "write-output"):
+        fed = a.chain[-1][1] if a.chain else prev_segment    # the part before, with variables set earlier put in
+        before = _command_words(fed)
+        feeder = _base(before[0]) if before else ""
+        if feeder in ("echo", "printf", "write-output") and not re.search(r"[$`]", fed):
             inline += split(" ".join(x for x in before[1:] if not x.startswith("-")))
+        elif feeder in ("cat", "type", "gc", "get-content") or (feeder in _SQL_DUMPERS and base not in ("mysqldump", "pg_dump")):
+            pass                                       # a SQL file (read below), or a copy of one database into another
+        else:
+            decoded = _decoded_feed(a, fed)
+            if decoded is not None:
+                inline += split(decoded)
+            else:
+                _unreadable(a, f"runs whatever `{prev_segment.strip()[:50]}` prints as database commands, so nobody can read "
+                               "them first", "Restore the database from a backup if it changed data. Ask for the SQL as plain text.")
     for feeder, body in getattr(a, "heredocs", []):
         if text.strip() and text.strip() in feeder:
             inline += split(body)
@@ -4653,6 +5007,36 @@ def _carried_data(a, text: str, policy: dict):
     return None
 
 
+_RAW_SENDERS = ("nc", "ncat", "netcat", "socat", "telnet")
+# nc/ncat options that take a value (the value is not the host): nc -w 5 host 80, nc -p 4444 -s 10.0.0.2 host
+_NC_VALUE_OPTS = {"-w", "-p", "-s", "-i", "-q", "-W", "-X", "-x", "-O", "-I", "-T", "-g", "-G", "-P", "-V", "-e", "-c", "-m",
+                  "--proxy", "--proxy-type", "--proxy-auth", "--source", "--source-port", "--wait", "--idle-timeout", "--exec",
+                  "--sh-exec", "--lua-exec", "--send-only-file"}
+
+
+def _raw_hosts(base: str, args: list) -> list:
+    """The computer nc, ncat, socat or telnet connects to (no web address to read it from)."""
+    if base == "socat":
+        for x in args:
+            m = re.match(r"(?i)(?:tcp[46]?|udp[46]?|tcp-connect|udp-connect|openssl|ssl|socks4a?|proxy|sctp)[^:]*:\[?([^]:,\s]+)", x)
+            if m:
+                return [m.group(1)]
+        return []
+    if base not in _RAW_SENDERS:
+        return []
+    if any(x in ("-l", "--listen") or re.fullmatch(r"-[a-zA-Z]*l[a-zA-Z]*", x) for x in args) and base != "telnet":
+        return ["whoever connects to it (it listens on the network)"]
+    skip = False
+    for x in args:
+        if skip:
+            skip = False
+        elif x in _NC_VALUE_OPTS:
+            skip = True
+        elif not x.startswith("-"):
+            return [x]
+    return []
+
+
 def _network(a, base, args, flags, text, policy, op, prev_base):
     low = [x.lower() for x in args]
     for i, x in enumerate(args):                           # files it saves: running one later in the same command runs downloaded code
@@ -4666,7 +5050,7 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
             a.made_files.add(saved)
             a.downloaded.add(saved)
     urls = [x for x in args if re.match(r"^[a-z][a-z0-9+.-]*://", x, re.I)]
-    hosts = [_host(u) for u in urls] or ([x for x in args if not x.startswith("-")][:1] if base in ("nc", "ncat", "netcat", "socat", "telnet") else [])
+    hosts = [_host(u) for u in urls] or _raw_hosts(base, args)
     host = hosts[0] if hosts else ""
     local = all(_is_local(h) for h in hosts) if hosts else False
     method = ""
@@ -4675,7 +5059,7 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
             method = low[i + 1].upper()
         elif x.startswith("--request="):
             method = x.split("=", 1)[1].upper()
-    upload_files, has_data = [], False
+    upload_files, has_data, piped = [], False, ""
     # curl's short options are case-sensitive (-f is --fail, -F is --form; -d sends data, -D saves headers;
     # -x is a proxy, -X the method); long options and PowerShell parameters are not.
     for i, x in enumerate(args):
@@ -4686,8 +5070,8 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
             payload = val.split("=", 1)[-1] if (x == "-F" or lx == "--form") else val
             if payload.startswith("@") and payload != "@-":
                 upload_files.append(payload[1:])
-            if payload == "@-" and op == "|" and prev_base in FILE_READERS:
-                upload_files.append("(the previous command's output)")
+            if payload == "@-" and op == "|" and (prev_base in FILE_READERS or a.readers):
+                piped = a.readers[0] if a.readers else prev_base
         elif lx.startswith(("--data=", "--data-binary=", "--data-raw=")):
             has_data = True
             if lx.split("=", 1)[1].startswith("@"):
@@ -4695,19 +5079,26 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
         elif x == "-T" or lx in ("--upload-file", "-infile", "--post-file", "--body-file"):
             if val:
                 upload_files.append(val)
-    if base in ("nc", "ncat", "netcat", "socat", "telnet"):
+    if base in _RAW_SENDERS:
         redirect = re.search(r"<\s*([^\s&|;]+)", _unquoted_text(text))
+        socat_file = [m.group(1) for x in args for m in [re.match(r"(?i)(?:file|open|gopen|create|exec|system):([^,]+)", x)] if m] \
+            if base == "socat" else []
         if redirect:
             upload_files.append(redirect.group(1))
-        elif op == "|" and prev_base in FILE_READERS:
-            upload_files.append("(the previous command's output)")
+        elif socat_file:
+            upload_files.extend(socat_file)
+        elif op == "|" and (prev_base in FILE_READERS or a.readers):
+            piped = a.readers[0] if a.readers else prev_base
+        elif op == "|":
+            has_data = True
     # Data put into the request itself (the web address, a header, a cookie): a GET carries it out just as well
     carried = _carried_data(a, text, policy) if hosts and not local else None
-    if upload_files:
+    if upload_files or piped:
         # A file sent to a server on this computer still leaves the agent's hands: whatever listens on that port (a
         # tunnel, a proxy, a container) can pass it on anywhere, and nothing here can see where
         secret = [f for f in upload_files if is_secret_path(f, policy)]
-        why = f"sends {_describe(upload_files)} to {host or 'another computer'}"
+        what = _describe(upload_files) if upload_files else f"the output of `{piped}`"
+        why = f"sends {what} to {host or 'another computer'}"
         if secret:
             why += " (it holds passwords or keys)"
         if local:
@@ -4830,6 +5221,10 @@ def _interpreter(a, base, args, flags, text, policy):
 _HANDLERS = {"git": _git, "glab": _glab}
 for _name in ("rm", "unlink", "rimraf", "del", "erase", "rd", "rmdir", "remove-item", "ri", "shred", "trash"):
     _HANDLERS[_name] = _delete
+for _name in ("gio", "kioclient", "kioclient5", "kioclient6", "gtrash", "trash-put", "trash-empty", "trash-rm", "trash-restore",
+              "trash-list", "gvfs-trash", "gvfs-rm", "gvfs-mv", "gvfs-copy", "gvfs-save", "gvfs-rename", "gvfs-cat", "gvfs-info",
+              "gvfs-ls", "gvfs-mkdir", "gvfs-set-attribute", "gvfs-open"):
+    _HANDLERS[_name] = _desktop_files
 for _name in ("cp", "copy", "xcopy", "robocopy", "copy-item", "cpi", "mv", "move", "move-item", "mi", "ren", "rename", "rename-item", "rni",
               "install", "ditto"):
     _HANDLERS[_name] = _copy_move
@@ -4972,6 +5367,13 @@ def _find(a, base, args, flags, text, policy):
         if matches is None:
             matches = _find_matches(args, policy)
         if level >= LEVEL["change"]:
+            # A command that moves, copies or rewrites each file found also reaches the secret files among them:
+            # `find /tmp/copy -name '.*' -exec mv {} notes.txt \;` gives .env a name nothing guards
+            secret = [m for m in matches if is_secret_path(m, policy)][:1]
+            if secret:
+                a.add("secrets", f"runs `{_join(words)[:60]}` on each file the search finds, and it reaches `{secret[0]}`, which holds "
+                      "passwords or keys (moved, copied or renamed, it is no longer guarded by its name)",
+                      "Put it back under its own name, and change the keys if a copy left this computer.")
             lost = _ignored_data(matches, policy)
             if lost:
                 a.add("destructive", f"runs `{_join(words)[:60]}` on each file the search finds, and it reaches `{lost[0]}`, "
