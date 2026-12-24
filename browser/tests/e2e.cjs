@@ -380,14 +380,14 @@ const KEY7 = 'sk-proj-' + rnd(40, 71);
   });
 
   await check('the pause box answers to the keyboard (Tab, Enter)', async () => {
-    await typeIn('#composer', 'DB_PASSWORD=Raksun@2024');
+    await typeIn('#composer', 'DB_PASSWORD=Marigold@2024');
     await page.locator('#composer').press('Enter');
     await dialog().waitFor();
     await page.keyboard.press('Tab');                 // from "Hide them and send" to "Send as it is"
     await page.keyboard.press('Enter');
     await dialog().waitFor({ state: 'detached' });
     await settle();
-    expect((await sent()).pop() === 'DB_PASSWORD=Raksun@2024', JSON.stringify(await sent()));
+    expect((await sent()).pop() === 'DB_PASSWORD=Marigold@2024', JSON.stringify(await sent()));
   });
 
   await check('a page can\u2019t answer the pause box with made-up key presses', async () => {
@@ -524,7 +524,7 @@ const KEY7 = 'sk-proj-' + rnd(40, 71);
     await page.locator('#composer').click();
     await page.evaluate(() => {
       const dt = new DataTransfer();
-      dt.items.add(new File(['DB_PASSWORD=Raksun@2024\nDEBUG=true\n'], '.env', { type: 'text/plain' }));
+      dt.items.add(new File(['DB_PASSWORD=Marigold@2024\nDEBUG=true\n'], '.env', { type: 'text/plain' }));
       document.getElementById('composer').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     });
     await dialog().waitFor();
@@ -558,7 +558,7 @@ const KEY7 = 'sk-proj-' + rnd(40, 71);
 
   // ── file picker and drop zone ──
   await page.goto(base + '/upload');
-  const envFile = { name: '.env', mimeType: 'text/plain', buffer: Buffer.from('DB_PASSWORD=Raksun@2024\nDEBUG=true\n') };
+  const envFile = { name: '.env', mimeType: 'text/plain', buffer: Buffer.from('DB_PASSWORD=Marigold@2024\nDEBUG=true\n') };
 
   await check('upload: a clean text file goes straight through', async () => {
     await page.setInputFiles('#picker', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('just notes') });
@@ -685,7 +685,7 @@ const KEY7 = 'sk-proj-' + rnd(40, 71);
     await p.close();
     const all = JSON.stringify(state);
     expect(state && state.receipts.length > 10, 'only ' + (state && state.receipts.length) + ' receipts');
-    for (const secret of [KEY, KEY2, 'Raksun@2024', 'ABCPE1234F', '4532 0151', 'Zx81pqLm77', 'ABC1234567']) expect(!all.includes(secret), 'the record holds ' + secret);
+    for (const secret of [KEY, KEY2, 'Marigold@2024', 'ABCPE1234F', '4532 0151', 'Zx81pqLm77', 'ABC1234567']) expect(!all.includes(secret), 'the record holds ' + secret);
     const types = state.receipts.map((r) => r.type);
     expect(types[0] === 'session', 'first: ' + types[0]);
     for (let i = 0; i + 1 < state.receipts.length; i++) {

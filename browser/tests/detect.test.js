@@ -61,13 +61,13 @@ test('examples and stand-ins are not keys', () => {
 });
 
 test('secret settings: .env, JSON, YAML and code', () => {
-  assert.deepEqual(kinds('DB_PASSWORD=Raksun@2024'), ['a password (DB_PASSWORD)']);
+  assert.deepEqual(kinds('DB_PASSWORD=Marigold@2024'), ['a password (DB_PASSWORD)']);
   assert.deepEqual(kinds('{"client_secret": "a8f3K9x2Lq"}'), ['a secret (client_secret)']);
   assert.deepEqual(kinds('  apiKey: Zx81pqLm77'), ['a secret (apiKey)']);
   assert.deepEqual(kinds('PASSWORD=123456'), ['a password (PASSWORD)']);
   assert.deepEqual(kinds('passport_no: K1234567'), ['a passport number']);   // "pass" inside another word isn't a password
   assert.deepEqual(kinds('bypass_cache: x9y8z7w6'), []);
-  const text = 'DB_USER=app\nDB_PASSWORD=Raksun@2024\nDEBUG=true\n';
+  const text = 'DB_USER=app\nDB_PASSWORD=Marigold@2024\nDEBUG=true\n';
   assert.equal(D.redact(text, D.scan(text).findings), 'DB_USER=app\nDB_PASSWORD=[removed]\nDEBUG=true\n');
 });
 
