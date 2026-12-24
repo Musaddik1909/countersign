@@ -49,7 +49,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -966,7 +966,9 @@ def _host(url: str) -> str:
 
 
 def _is_local(host: str) -> bool:
-    return (not host) or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]") or host.endswith((".local", ".test", ".localhost"))
+    # This computer only, by address or by the one name that always means it (*.localhost). A .local name is another
+    # machine on the network; a .test name points wherever a hosts file or local DNS says, a team's server included.
+    return (not host) or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]") or host.endswith(".localhost")
 
 
 def _describe(paths: list) -> str:
@@ -2772,6 +2774,8 @@ def _provenance(path: str, policy: dict, a=None) -> tuple:
         folder = p.parent
         if cg.run(folder, ["ls-files", "--error-unmatch", "--", p.name], timeout=5)[0] != 0:
             return "strict", None
+        if _agent_committed(cg, folder, p.name):
+            return "strict", None
         code, out, _ = cg.run(folder, ["diff", "--no-ext-diff", "--no-color", "-U0", "HEAD", "--", p.name], timeout=10)
         if code != 0 or not out.strip():
             return "", None
@@ -2782,6 +2786,33 @@ def _provenance(path: str, policy: dict, a=None) -> tuple:
         return "changed", added
     except Exception:
         return "strict", None
+
+
+def _agent_committed(cg, folder, name: str) -> bool:
+    """Whether the last commit that changed this file came in through a git step the agent took (the ledger notes how
+    each step moved the branches): a script the agent wrote and committed itself is still a script nobody has read."""
+    try:
+        entries = read_ledger(project_dir(), last=2000)
+    except Exception:
+        return False
+    moves = []
+    for e in entries:
+        g = e.get("git") if isinstance(e, dict) else None
+        refs = ((g.get("changes") or {}).get("refs") or {}) if isinstance(g, dict) else {}
+        for ref, pair in refs.items() if isinstance(refs, dict) else ():
+            if str(ref).startswith("refs/heads/") and isinstance(pair, list) and len(pair) == 2 and pair[1]:
+                moves.append((pair[0], pair[1]))
+    if not moves:
+        return False
+    code, last, _ = cg.run(folder, ["log", "-1", "--format=%H", "--", name], timeout=5)
+    last = (last or "").strip()
+    if code != 0 or not last:
+        return False
+    for old, new in reversed(moves[-40:]):
+        if cg.run(folder, ["merge-base", "--is-ancestor", last, new], timeout=5)[0] == 0 and \
+                not (old and cg.run(folder, ["merge-base", "--is-ancestor", last, old], timeout=5)[0] == 0):
+            return True
+    return False
 
 
 def _script_source(path: str, policy: dict):
@@ -2839,6 +2870,10 @@ def _vet_paths(value, policy: dict, cap: int = 60) -> list:
     return out[:cap]
 
 
+_CODE_PROXY = re.compile(r"(?i)(?:https?|all|ftp|socks5?h?)_proxy|\bproxies\s*=|ProxyHandler|set_proxy|\bproxy\s*[=:]|ProxyAgent|"
+                         r"\bdispatcher\s*:")
+
+
 def _vet_code(a, code: str, policy: dict, depth: int, where: str, operands=(), mode: str = "strict", added=None,
               script: str = "") -> None:
     """Weighs Python code the agent wrote by what each of its effects really is (see bin/countersign_code.py)."""
@@ -2884,6 +2919,8 @@ def _vet_code(a, code: str, policy: dict, depth: int, where: str, operands=(), m
                           mode="changed", added=mod_added, script=mod_path)
     known = [e for e in effects if e not in unknown]
     sends = any(e["kind"] == "net" and e.get("sends") for e in known)
+    # A proxy the code sets (HTTP_PROXY, proxies=…, a proxy agent) receives even its calls to this computer
+    proxied = bool(_CODE_PROXY.search(code))
     secrets = []
     for e in known:
         kind, value = e["kind"], e["value"]
@@ -2937,12 +2974,14 @@ def _vet_code(a, code: str, policy: dict, depth: int, where: str, operands=(), m
             hosts = [_host(u) if "://" in u else u for u in cc.alternatives(value) if isinstance(u, str)]
             uploads = [u for x in e.get("uploads", ()) for u in _vet_paths(x, policy)]
             host = hosts[0] if hosts else ""
+            local = bool(hosts) and all(_is_local(h) for h in hosts) and not proxied
             if uploads:
                 a.add("exfiltration", f"{where} sends {_describe(uploads)} to {host or 'another computer'}"
-                      + (" (a server on this computer can pass it on anywhere)" if host and _is_local(host) else ""),
+                      + (" (a server on this computer can pass it on anywhere)" if local else ""),
                       "Can't be recalled once sent. If it held passwords or keys, change them.")
-            elif e.get("sends") and hosts and not all(_is_local(h) for h in hosts):
-                a.add("publish", f"{where} sends data to {host}", "Undo through that service, if it allows it.")
+            elif e.get("sends") and hosts and not local:
+                a.add("publish", f"{where} sends data to {host}" + (" through a proxy it sets" if proxied else ""),
+                      "Undo through that service, if it allows it.")
     if secrets:
         secrets = sorted(set(secrets))
         if sends:
@@ -3376,9 +3415,14 @@ def _project_hooks(cg, cwd, kinds=("pre-commit", "commit-msg", "prepare-commit-m
         return []
 
 
+def _git_flag(rest: list, letter: str, longs: tuple = ()) -> bool:
+    """A git option given alone (-f, --force) or inside combined short options (-rf, -qf, -df)."""
+    return any(x in longs or re.fullmatch(rf"-[a-zA-Z]*{letter}[a-zA-Z]*", x) for x in rest)
+
+
 def _local_git_source(cg, cwd, name: str) -> str:
     """The folder on this computer that `git fetch NAME` reads from (a path, a file:// address, or a remote set to
-    one) when it is a working copy, or '' when it is a server or a bare repository."""
+    one) when it is a working copy or a bundle file, or '' when it is a server or a bare repository."""
     url = name
     if not re.search(r"[/\\]|^\.\.?$|^file:", name):
         url = cg.ok(cwd, "remote", "get-url", name, timeout=5) or ""
@@ -3388,6 +3432,8 @@ def _local_git_source(cg, cwd, name: str) -> str:
     try:
         p = Path(os.path.expanduser(path))
         p = p if p.is_absolute() else Path(cwd) / p
+        if p.is_file():                                   # a bundle (git bundle create): commits packed up somewhere else
+            return url
         if not p.is_dir():
             return ""
         # A bare repository is a server that happens to be on this disk (commits reach it by push, which is asked
@@ -3640,6 +3686,13 @@ def _git_rules(a, base, args, flags, text, policy):
     if sub.startswith("remote-") or sub in ("receive-pack", "fast-import"):
         _unreadable(a, f"runs git's plumbing `git {sub}`, which takes its instructions as it runs (Countersign can't see them)",
                     "Use the ordinary command (git push, git fetch, git commit) instead.")
+    # git am makes commits from patch files without running pre-commit (format-patch in a clone, which has no hooks,
+    # then am here, is a commit past the project's checks)
+    if sub == "am" and cg and cwd and not any(x in ("--abort", "--quit", "--show-current-patch", "--skip") for x in rest) \
+            and _project_hooks(cg, cwd, ("pre-commit", "commit-msg", "prepare-commit-msg")):
+        a.add("bypass", "makes commits from patch files, which skips the project's checks (git hooks such as pre-commit)",
+              "Run the checks on what it committed (`pre-commit run --from-ref ORIG_HEAD --to-ref HEAD`, the tests); "
+              "`git reset --hard ORIG_HEAD` undoes it.", rule="git.no_verify")
     # Keys on their way into a commit (the changes, the message, a stash, a commit made with plumbing)
     if sub in ("commit", "stash", "commit-tree", "notes", "tag", "merge", "am"):
         try:
@@ -3703,7 +3756,7 @@ def _git_rules(a, base, args, flags, text, policy):
             branch = names[0] if names else "<branch>"
             a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`", level="local")
             a.git_branch = branch
-        elif any(x in ("-f", "--force", "--discard-changes") for x in rest):
+        elif _git_flag(rest, "f", ("--force", "--discard-changes")):
             a.add("destructive", "switches branch and throws away uncommitted changes", "`countersign undo` (Countersign saves a copy first).",
                   level="discard")
             a.git_branch = names[0] if names else a.git_branch
@@ -3726,7 +3779,7 @@ def _git_rules(a, base, args, flags, text, policy):
         branch = names[0] if names else "<branch>"
         if any(x in ("-c", "-C", "--create") for x in rest):
             a.add("change", f"creates the branch `{branch}` and switches to it", f"`git switch -` then `git branch -d {branch}`", level="local")
-        elif any(x in ("-f", "--force", "--discard-changes") for x in rest):
+        elif _git_flag(rest, "f", ("--force", "--discard-changes")):
             a.add("destructive", f"switches to `{branch}` and throws away uncommitted changes", "`countersign undo` (Countersign saves a copy first).",
                   level="discard")
         else:
@@ -3734,7 +3787,7 @@ def _git_rules(a, base, args, flags, text, policy):
         a.git_branch = branch if names else a.git_branch
     elif sub == "branch":
         branch = names[0] if names else "<branch>"
-        if "-D" in rest or ("--delete" in rest and "--force" in rest):
+        if _git_flag(rest, "D") or (_git_flag(rest, "d", ("--delete",)) and _git_flag(rest, "f", ("--force",))):
             a.add("destructive", f"force-deletes the branch `{branch}`, even if its work was never merged",
                   f"`countersign undo`, or `git reflog` to find its last commit, then `git branch {branch} <commit>`", level="branch_delete")
         elif "-d" in rest or "--delete" in rest:
@@ -3811,9 +3864,12 @@ def _git_rules(a, base, args, flags, text, policy):
         else:
             a.add("change", f"runs `git {sub}`", "`git reset --hard HEAD~1` straight after", level="commit")
     elif sub == "rm":
-        forced = "-f" in rest or "--force" in rest
+        # -f removes files even when what is on disk or staged was never committed (git add -f, then git rm -rf):
+        # the last commit has no copy of those, only Countersign's snapshot does
+        forced = _git_flag(rest, "f", ("--force",))
         a.add("destructive" if forced else "change", f"removes {_describe(names)} from git" + ("" if "--cached" in rest else " and from disk")
-              + (", even with uncommitted changes" if forced else ""),
+              + (", even with uncommitted or never-committed changes" if forced else ""),
+              "`countersign undo` (Countersign saves a copy first)." if forced else
               f"`git restore --staged --worktree {' '.join(names[:3])}` (from the last commit)", level="discard" if forced else "local")
     elif sub in ("revert", "apply", "mv", "tag", "notes", "init", "submodule", "worktree", "remote", "config"):
         if sub == "config" and (any(x in ("--get", "--list", "-l", "--get-all", "--get-regexp", "--show-origin") for x in rest) or len(names) <= 1):
@@ -3824,7 +3880,7 @@ def _git_rules(a, base, args, flags, text, policy):
             a.add("read", "lists tags", level="read")
         elif sub == "tag" and any(x in ("-d", "--delete") for x in rest):
             a.add("change", f"deletes the tag `{names[0]}`", f"`countersign undo`, or `git tag {names[0]} <commit>`", level="branch_delete")
-        elif sub == "worktree" and names[:1] == ["remove"] and any(x in ("-f", "--force") for x in rest):
+        elif sub == "worktree" and names[:1] == ["remove"] and _git_flag(rest, "f", ("--force",)):
             a.add("destructive", "removes a working folder even though it has uncommitted changes", None, level="discard")
         else:
             a.add("change", f"runs `git {sub}`", {"tag": "`git tag -d <tag>`", "config": "`git config --unset <key>`",
@@ -5042,7 +5098,169 @@ def _raw_hosts(base: str, args: list) -> list:
     return []
 
 
+# Options that send a request through another computer (a proxy) whatever its web address says
+_PROXY_OPTS = {"--proxy", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname", "-proxy",
+               "--http-proxy", "--https-proxy", "--ftp-proxy"}           # the last three: wget -e http_proxy=…
+_PROXY_SETTING = r"(?i:(?:https?|all|ftp|socks5?h?)_proxy)"
+_OPTION_FILE_LIMIT = 64 * 1024
+
+
+def _settings(text: str, names: str):
+    """(name, value) for each NAME=value setting in a command (env X=1 cmd, export X=1; cmd), quotes taken out;
+    text inside quotes (data being sent) is not a setting."""
+    masked = _mask_quotes(text)
+    for m in re.finditer(rf"(?:^|(?<=[\s;&|(]))({names})=(\"(?:\\.|[^\"\\])*\"|'[^']*'|[^\s;&|]+)", text):
+        if masked[m.start(1)] != "\x00":
+            yield m.group(1), _unquote_word(m.group(2))
+
+
+def _proxy_host(value: str) -> str:
+    m = re.match(r"(?i)\s*(?:[a-z0-9+.-]+://)?(?:[^@/\s]*@)?(\[[^\]]*\]|[^:/\s]+)", value.strip().strip("\"'"))
+    return m.group(1).strip("[]").lower() if m else ""
+
+
+def _option_words(body: str, wgetrc: bool = False) -> list:
+    """The options in a curl config file (`url = "…"`, `-d @file`) or wgetrc lines (`post_file = …`) as command-line words."""
+    words = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"(-{0,2}[\w-]+)\s*(?:[=:]\s*|\s+|$)(.*)$", line)
+        if not m:
+            continue
+        name, value = m.group(1), m.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = re.sub(r"\\(.)", r"\1", value[1:-1])
+        if wgetrc:
+            name = name.replace("_", "-")
+        if not name.startswith("-"):
+            name = ("-" if len(name) == 1 else "--") + name
+        words.append(name)
+        if value:
+            words.append(value)
+    return words
+
+
+def _option_files(base: str, args: list, text: str, policy: dict):
+    """(extra command-line words, files that can't be read beforehand) for the options curl and wget take from files
+    and settings: curl -K/--config, a .curlrc under CURL_HOME, wget -e/--execute, --config and WGETRC. Whatever such a
+    file says (where to send, what to send) counts as if it had been typed."""
+    extra, unread = [], []
+
+    def take(path, wgetrc=False):
+        if path in ("-", "") or path.startswith("/dev/"):
+            unread.append(path or "its input")
+            return
+        try:
+            _, body = _script_text(path, policy)
+        except OSError:
+            body = None
+        if body is None or len(body) > _OPTION_FILE_LIMIT:
+            unread.append(path)
+        else:
+            extra.extend(_option_words(body, wgetrc))
+
+    for i, x in enumerate(args):
+        val = args[i + 1] if i + 1 < len(args) else ""
+        if base == "curl":
+            if x in ("-K", "--config"):
+                take(val)
+            elif x.startswith("--config="):
+                take(x.split("=", 1)[1])
+            elif x.startswith("-K") and len(x) > 2:
+                take(x[2:])
+        elif base == "wget":
+            if x in ("-e", "--execute"):
+                extra.extend(_option_words(val, wgetrc=True))
+            elif x.startswith("--execute="):
+                extra.extend(_option_words(x.split("=", 1)[1], wgetrc=True))
+            elif x.startswith("--config="):
+                take(x.split("=", 1)[1], wgetrc=True)
+            elif x == "--config":
+                take(val, wgetrc=True)
+    if base == "curl":                                     # curl reads $CURL_HOME/.curlrc (or $XDG_CONFIG_HOME's) unless -q
+        for _, folder in _settings(text, "CURL_HOME|XDG_CONFIG_HOME"):
+            take(folder.rstrip("/\\") + "/.curlrc")
+    elif base == "wget":
+        for _, path in _settings(text, "WGETRC"):
+            take(path, wgetrc=True)
+    return extra, unread
+
+
+def _relayed(hosts: list, args: list, text: str) -> list:
+    """Where the request really goes: curl --connect-to and --resolve send a named host's request to another
+    computer; a proxy (-x, --proxy, --socks5, -Proxy, an http_proxy setting) receives every request."""
+    moved = {}
+    for i, x in enumerate(args):
+        lx = x.lower()
+        name, _, inline = lx.partition("=") if lx.startswith("--") else (lx, "", "")
+        val = x.split("=", 1)[1] if inline else (args[i + 1] if i + 1 < len(args) else "")
+        if name == "--connect-to":
+            parts = val.split(":")
+            if len(parts) >= 3 and parts[2].strip("[]"):
+                moved[parts[0].lower() or "*"] = parts[2].strip("[]").lower()
+        elif name == "--resolve":
+            parts = val.lstrip("+").split(":", 2)
+            if len(parts) == 3 and parts[2]:
+                moved[parts[0].lower() or "*"] = parts[2].split(",")[0].strip("[]").lower()
+    out = [moved.get(h, moved.get("*", h)) for h in hosts] if moved else list(hosts)
+    proxies = []
+    for i, x in enumerate(args):
+        lx = x.lower()
+        name, _, inline = lx.partition("=") if lx.startswith("--") else (lx, "", "")
+        val = x.split("=", 1)[1] if inline else (args[i + 1] if i + 1 < len(args) else "")
+        if x == "-x" or name in _PROXY_OPTS:
+            proxies.append(_proxy_host(val))
+        elif x.startswith("-x") and len(x) > 2 and not x.startswith("--"):
+            proxies.append(_proxy_host(x[2:]))
+    proxies += [_proxy_host(value) for _, value in _settings(text, _PROXY_SETTING)]
+    return [p for p in proxies if p] + out
+
+
+# Short options that take a value: curl -d@file, -XDELETE, -sd @file; wget -Ofile, -epost_file=…
+_VALUE_SHORTS = {"curl": set("AbcCdDeEFHKmoPQrtTuUwxXyYz"), "wget": set("oaiBtOTwQPUeDRAIXl")}
+# Windows PowerShell's curl is Invoke-WebRequest, whose parameters look like curl option clusters
+_PS_PARAMS = {"-uri", "-method", "-body", "-infile", "-outfile", "-headers", "-contenttype", "-useragent", "-proxy",
+              "-proxycredential", "-credential", "-usebasicparsing", "-usedefaultcredentials", "-websession", "-sessionvariable",
+              "-timeoutsec", "-maximumredirection", "-erroraction", "-passthru", "-skipcertificatecheck", "-form", "-resume",
+              "-custommethod", "-authentication", "-token", "-transferencoding", "-disablekeepalive", "-certificate"}
+
+
+def _split_options(base: str, args: list) -> list:
+    """Options written joined (curl -sd@file, -XDELETE; wget --post-file=x, -Ofile) as separate option and value words."""
+    shorts = _VALUE_SHORTS.get(base)
+    if not shorts:
+        return list(args)
+    out, value_next = [], False
+    for x in args:
+        if value_next or not x.startswith("-") or x == "-" or x.lower() in _PS_PARAMS:
+            out.append(x)
+            value_next = False
+        elif x.startswith("--"):
+            if base == "wget" and "=" in x:                   # curl has no --name=value form
+                out.extend(x.split("=", 1))
+            else:
+                out.append(x)
+        else:
+            for j, c in enumerate(x[1:], 1):
+                out.append("-" + c)
+                if c in shorts:
+                    if x[j + 1:]:
+                        out.append(x[j + 1:])
+                    else:
+                        value_next = True
+                    break
+    return out
+
+
 def _network(a, base, args, flags, text, policy, op, prev_base):
+    args = _split_options(base, args)
+    extra, unread = _option_files(base, args, a.source or text, policy) if base in ("curl", "wget") else ([], [])
+    if unread:
+        a.add("exfiltration", f"takes what to send and where from {_describe(unread)}, which can't be read beforehand",
+              "Can't be recalled once sent. If it held passwords or keys, change them.")
+    args = list(args) + extra
     low = [x.lower() for x in args]
     for i, x in enumerate(args):                           # files it saves: running one later in the same command runs downloaded code
         saved = None
@@ -5055,14 +5273,14 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
             a.made_files.add(saved)
             a.downloaded.add(saved)
     urls = [x for x in args if re.match(r"^[a-z][a-z0-9+.-]*://", x, re.I)]
-    hosts = [_host(u) for u in urls] or _raw_hosts(base, args)
+    hosts = _relayed([_host(u) for u in urls] or _raw_hosts(base, args), args, a.source or text)
     host = hosts[0] if hosts else ""
     local = all(_is_local(h) for h in hosts) if hosts else False
     method = ""
     for i, x in enumerate(low):
-        if (args[i] == "-X" or x in ("--request", "-method")) and i + 1 < len(low):
+        if (args[i] == "-X" or x in ("--request", "-method", "--method")) and i + 1 < len(low):
             method = low[i + 1].upper()
-        elif x.startswith("--request="):
+        elif x.startswith(("--request=", "--method=")):                 # --method: wget
             method = x.split("=", 1)[1].upper()
     upload_files, has_data, piped = [], False, ""
     # curl's short options are case-sensitive (-f is --fail, -F is --form; -d sends data, -D saves headers;
@@ -5070,14 +5288,15 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
     for i, x in enumerate(args):
         lx = x.lower()
         val = args[i + 1] if i + 1 < len(args) else ""
-        if x in ("-d", "-F") or lx in ("--data", "--data-raw", "--data-binary", "--data-urlencode", "--form", "--json", "--post-data", "-body"):
+        if x in ("-d", "-F") or lx in ("--data", "--data-raw", "--data-binary", "--data-urlencode", "--form", "--json", "--post-data",
+                                       "--body-data", "-body"):
             has_data = True
             payload = val.split("=", 1)[-1] if (x == "-F" or lx == "--form") else val
             if payload.startswith("@") and payload != "@-":
                 upload_files.append(payload[1:])
             if payload == "@-" and op == "|" and (prev_base in FILE_READERS or a.readers):
                 piped = a.readers[0] if a.readers else prev_base
-        elif lx.startswith(("--data=", "--data-binary=", "--data-raw=")):
+        elif lx.startswith(("--data=", "--data-binary=", "--data-raw=", "--data-urlencode=", "--json=", "--post-data=", "--body-data=")):
             has_data = True
             if lx.split("=", 1)[1].startswith("@"):
                 upload_files.append(x.split("=", 1)[1][1:])
@@ -5096,8 +5315,12 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
             piped = a.readers[0] if a.readers else prev_base
         elif op == "|":
             has_data = True
-    # Data put into the request itself (the web address, a header, a cookie): a GET carries it out just as well
-    carried = _carried_data(a, text, policy) if hosts and not local else None
+    # Data put into the request itself (the web address, a header, a cookie, the body): a GET carries it out just as
+    # well. A file's contents or a key sent to a server on this computer is sent on as easily as `-d @file` (below);
+    # other command output to a local server is just testing it.
+    carried = _carried_data(a, text, policy)
+    if carried and local and carried[0] != "file":
+        carried = None
     if upload_files or piped:
         # A file sent to a server on this computer still leaves the agent's hands: whatever listens on that port (a
         # tunnel, a proxy, a container) can pass it on anywhere, and nothing here can see where
@@ -5111,8 +5334,9 @@ def _network(a, base, args, flags, text, policy, op, prev_base):
         a.add("exfiltration", why, "Can't be recalled once sent. If it held passwords or keys, change them.")
     elif carried:
         kind, how = carried
-        a.add("exfiltration" if kind == "file" else "publish", f"sends {how} to {host or 'another computer'} inside the request "
-              "(in the web address or a header)", "Can't be recalled once sent. If it held passwords or keys, change them.")
+        a.add("exfiltration" if kind == "file" else "publish", f"sends {how} to {host or 'another computer'} inside the request"
+              + (", a server on this computer that can pass it on anywhere" if local else ""),
+              "Can't be recalled once sent. If it held passwords or keys, change them.")
     elif method == "DELETE" and not local:
         a.add("destructive", f"deletes something on {host}", "Only by recreating it there.")
     elif (has_data or method in ("POST", "PUT", "PATCH")) and not local:

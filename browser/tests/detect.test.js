@@ -216,6 +216,32 @@ test('hidden text is clean when checked again', () => {
   assert.deepEqual(D.scan(D.redact(text, found)).findings, []);
 });
 
+test('text past what is checked is named, never let through unseen', () => {
+  const key = 'sk-proj-' + rnd(40, ALNUM);
+  const long = 'a '.repeat(3e6) + key;                       // 6 million characters: all of it is checked
+  assert.deepEqual(D.scan(long).findings.map((f) => f.what), ['an API key (sk-\u2026)']);
+  const huge = 'a '.repeat(6e6) + 'tail ' + key;             // past 10 million characters
+  const found = D.scan(huge).findings;
+  assert.deepEqual(found.map((f) => f.kind), ['unchecked']);
+  assert.match(found[0].hint, /weren\u2019t checked/);
+  assert.equal(D.redact(huge, found).length, 10000000);      // hiding leaves the unchecked part out
+  const approved = new Set([D.fingerprint(found[0])]);
+  assert.deepEqual(D.scan(huge, { approved }).findings, []);
+  const other = 'a '.repeat(6e6) + 'tail ' + key.slice(0, -1) + (key.endsWith('Z') ? 'Y' : 'Z');   // as long, a different end
+  assert.equal(other.length, huge.length);
+  assert.deepEqual(D.scan(other, { approved }).findings.map((f) => f.kind), ['unchecked']);
+});
+
+test('numbers with the spaces copied text carries', () => {
+  for (const sep of ['\u00a0', '\u202f', '\u2009', '\u2007']) {
+    assert.deepEqual(kinds('ID ' + AADHAAR.slice(0, 4) + sep + AADHAAR.slice(4, 8) + sep + AADHAAR.slice(8)), ['an Aadhaar number'], JSON.stringify(sep));
+    assert.deepEqual(kinds('card ' + CARD.replace(/(\d{4})(?=\d)/g, '$1' + sep)), ['a card number'], JSON.stringify(sep));
+  }
+  const text = 'Aadhaar 3864\u00a02097\u00a05319';
+  assert.equal(D.redact(text, D.scan(text).findings), 'Aadhaar XXXX XXXX 5319');
+  assert.deepEqual(kinds('ID ' + AADHAAR.slice(0, 4) + '\u00a0' + AADHAAR.slice(4, 8) + ' ' + AADHAAR.slice(8) + '7'), []);   // part of a longer number
+});
+
 test('long and hostile text stays quick', () => {
   const blob = rnd(400000, ALNUM + '_.-');
   const digits = '1'.repeat(200000) + ' ' + '9'.repeat(200000);
@@ -228,12 +254,14 @@ test('long and hostile text stays quick', () => {
 });
 
 test('which files are worth reading', () => {
-  assert.deepEqual(D.fileInfo('.env', '', 200), { secretName: true, readable: true });
-  assert.deepEqual(D.fileInfo('.env.example', '', 200), { secretName: false, readable: false });
-  assert.deepEqual(D.fileInfo('config/.env.production', '', 200), { secretName: true, readable: true });
-  assert.deepEqual(D.fileInfo('id_ed25519', '', 400), { secretName: true, readable: true });
-  assert.deepEqual(D.fileInfo('cert.p12', 'application/x-pkcs12', 4000), { secretName: true, readable: false });
-  assert.deepEqual(D.fileInfo('notes.txt', 'text/plain', 1000), { secretName: false, readable: true });
-  assert.deepEqual(D.fileInfo('photo.jpg', 'image/jpeg', 1000), { secretName: false, readable: false });
-  assert.deepEqual(D.fileInfo('big.csv', 'text/csv', 50 * 1024 * 1024), { secretName: false, readable: false });
+  const info = (name, type, size) => { const i = D.fileInfo(name, type, size); return [i.secretName, i.readable, i.tooBig]; };
+  assert.deepEqual(info('.env', '', 200), [true, true, false]);
+  assert.deepEqual(info('.env.example', '', 200), [false, false, false]);
+  assert.deepEqual(info('config/.env.production', '', 200), [true, true, false]);
+  assert.deepEqual(info('id_ed25519', '', 400), [true, true, false]);
+  assert.deepEqual(info('cert.p12', 'application/x-pkcs12', 4000), [true, false, false]);
+  assert.deepEqual(info('notes.txt', 'text/plain', 1000), [false, true, false]);
+  assert.deepEqual(info('photo.jpg', 'image/jpeg', 1000), [false, false, false]);
+  assert.deepEqual(info('big.csv', 'text/csv', 6 * 1024 * 1024), [false, true, false]);     // a 6 MB file is read
+  assert.deepEqual(info('huge.csv', 'text/csv', 60 * 1024 * 1024), [false, false, true]);   // too big: named, not passed unseen
 });

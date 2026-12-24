@@ -108,8 +108,12 @@ Not yet in the Chrome Web Store or Edge Add-ons. To install from this folder:
   Aadhaar or card number's last digit can be worked out from the others.)
 - **Sites change their pages.** If a site's send button changes so it isn't recognised, Enter is still checked, and
   so is everything you paste. The selectors are in `src/sites.js`; when one stops matching, please open an issue.
-- **Files**: PDFs, Word and Excel files and pictures aren't read. Up to 50 MB of text files are read per upload; any
-  more go through unchecked, and a note says how many.
+- **Files**: PDFs, Word and Excel files and pictures aren't read. Text files up to 10 MB each, and 50 MB in all per
+  upload, are read; bigger ones go through unchecked, and a note says how many. Text longer than 10 million
+  characters is checked that far (about a second), and the box names the rest as not checked (hiding leaves it out).
+- **The site itself sees what it is sent.** Countersign keeps the box on top even when a page's own code removes or
+  restyles it, and holds a picked file away from the page until you answer; but it guards against mistakes, not
+  against a chat site that sets out to read your screen.
 - **Hiding inside a rich editor** works by replacing the text in place; if an editor refuses, Countersign says so
   and doesn't send.
 - **Where it was tested.** In Edge, on local pages built like these sites (a plain text box, an editor that

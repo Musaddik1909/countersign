@@ -111,6 +111,51 @@ const PAGES = {
         document.getElementById('dropped').textContent = out;
       });
     </script>`,
+  // A message box inside a web component (its own shadow root), as some sites build theirs
+  '/component': `
+    <chat-box></chat-box>
+    <ul id="sent"></ul>
+    <script>
+      customElements.define('chat-box', class extends HTMLElement {
+        constructor() {
+          super();
+          const r = this.attachShadow({ mode: 'open' });
+          r.innerHTML = '<textarea id="inner" rows="3" cols="50"></textarea><button id="go" aria-label="Send message">Send</button>';
+          const box = r.getElementById('inner'), go = r.getElementById('go');
+          go.addEventListener('click', () => { const li = document.createElement('li'); li.textContent = box.value; document.getElementById('sent').append(li); box.value = ''; });
+          box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go.click(); } });
+        }
+      });
+    </script>`,
+  // One whose own watcher takes out anything new under <html> the moment it appears
+  '/watcher': `
+    <textarea id="composer" data-own></textarea>
+    <pre id="ticks" data-own></pre>
+    <script data-own>
+      new MutationObserver(() => {
+        for (const el of Array.from(document.documentElement.children)) if (el.tagName !== 'HEAD' && el.tagName !== 'BODY') el.remove();
+      }).observe(document.documentElement, { childList: true });
+      let n = 0; setInterval(() => { document.getElementById('ticks').textContent = String(++n); }, 20);
+    </script>`,
+  // A page that fights the extension: its own code takes out anything it didn't put there, its styles try to hide the
+  // box, and it reads the file picker on its own instead of waiting for the change event
+  '/hostile': `
+    <style data-own>
+      countersign-ui { display: none !important; visibility: hidden !important; opacity: 0 !important; }
+      html > :not(head):not(body) { display: none !important; }
+    </style>
+    <textarea id="composer" data-own></textarea>
+    <input type="file" id="picker" data-own>
+    <pre id="seen" data-own></pre>
+    <script data-own>
+      setInterval(() => {
+        for (const el of Array.from(document.documentElement.children)) if (el.tagName !== 'HEAD' && el.tagName !== 'BODY') el.remove();
+        for (const el of Array.from(document.body.children)) if (!el.hasAttribute('data-own')) el.remove();
+        const ui = document.querySelector('countersign-ui'); if (ui) ui.setAttribute('inert', '');
+      }, 50);
+      const picker = document.getElementById('picker'), seen = document.getElementById('seen');
+      setInterval(() => { for (const f of picker.files) if (!seen.textContent.includes(f.name)) seen.textContent += f.name + ';'; }, 10);
+    </script>`,
 };
 
 function serve() {
@@ -140,6 +185,7 @@ const KEY3 = 'sk-proj-' + rnd(40, 23);       // keys not used before on the page
 const KEY4 = 'ghp_' + rnd(36, 37);
 const KEY5 = 'sk-proj-' + rnd(40, 51);
 const KEY6 = 'ghp_' + rnd(36, 61);
+const KEY7 = 'sk-proj-' + rnd(40, 71);
 
 (async () => {
   const { chromium } = loadPlaywright();
@@ -563,6 +609,76 @@ const KEY6 = 'ghp_' + rnd(36, 61);
   });
 
   // ── the record, the settings page and the popup ──
+  // ── a message box inside a web component ──
+  await page.goto(base + '/component');
+
+  await check('a message box inside a web component is checked: paste, Enter and its send button', async () => {
+    await paste('#inner', 'key ' + KEY7);
+    await dialog().waitFor();
+    await choose('Add it with them hidden');
+    expect(await value('#inner') === 'key [API key removed]', JSON.stringify(await value('#inner')));
+    await page.locator('#inner').press('Enter');
+    await settle();
+    expect((await sent()).pop() === 'key [API key removed]', JSON.stringify(await sent()));
+    await typeIn('#inner', 'PAN ABCPJ9753K');
+    await page.click('#go');
+    await dialog().waitFor();
+    await choose('Hide them and send');
+    await settle();
+    expect((await sent()).pop() === 'PAN [PAN removed]', JSON.stringify(await sent()));
+  });
+
+  // ── a page that fights the extension ──
+  await page.goto(base + '/hostile');
+
+  await check('a page that keeps taking the box out and hiding it can\u2019t: the box stays, and the mouse answers it', async () => {
+    await paste('#composer', 'key ' + KEY);
+    await dialog().waitFor();
+    await page.waitForTimeout(400);                           // several rounds of the page removing it
+    expect(await dialog().isVisible(), 'the box was hidden');
+    await choose('Add it with them hidden');                 // a real click: the page made it inert
+    expect(await value('#composer') === 'key [API key removed]', JSON.stringify(await value('#composer')));
+  });
+
+  await check('a page that reads the file picker on its own gets nothing until the person answers', async () => {
+    await page.setInputFiles('#picker', envFile);
+    await dialog().waitFor();
+    await page.waitForTimeout(300);
+    expect(await page.locator('#seen').innerText() === '', 'the page read it while asking: ' + await page.locator('#seen').innerText());
+    await choose('Don\u2019t upload');
+    await page.waitForTimeout(200);
+    expect(await page.locator('#seen').innerText() === '', 'the page read it after "don\u2019t upload"');
+    await page.setInputFiles('#picker', envFile);
+    await dialog().waitFor();
+    await choose('Upload as it is');
+    await page.locator('#seen').filter({ hasText: '.env' }).waitFor({ timeout: 3000 });
+  });
+
+  await check('a page whose own watcher keeps taking the box out doesn\u2019t hang, and the keyboard still answers', async () => {
+    await page.goto(base + '/watcher');
+    await paste('#composer', 'key ' + KEY);
+    await page.waitForTimeout(500);
+    const t1 = await page.locator('#ticks').innerText();
+    await page.waitForTimeout(300);
+    const t2 = await page.locator('#ticks').innerText();
+    expect(Number(t2) > Number(t1), 'the page stopped running: ' + t1 + ' then ' + t2);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    expect(await value('#composer') === '', 'cancel added it: ' + JSON.stringify(await value('#composer')));
+  });
+
+  await check('a text file too big to read is named, not passed on unseen', async () => {
+    await page.goto(base + '/upload');
+    await page.evaluate(() => {
+      const big = new File([new Uint8Array(51 * 1024 * 1024).fill(97)], 'huge.log', { type: 'text/plain' });
+      const dt = new DataTransfer(); dt.items.add(big);
+      const picker = document.getElementById('picker');
+      picker.files = dt.files;
+      picker.dispatchEvent(new Event('input', { bubbles: true })); picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.locator('countersign-ui').locator('.toast').filter({ hasText: 'didn\u2019t check 1 file' }).waitFor({ timeout: 5000 });
+  });
+
   await check('the record holds what was found and chosen, never the text', async () => {
     const p = await options();
     const state = await p.evaluate(async () => (await chrome.storage.local.get('cs_record')).cs_record);

@@ -32,7 +32,10 @@
     const list = Array.isArray(LABELS[name]) ? LABELS[name].filter(function (w) { return typeof w === 'string' && w; }) : [];
     return list.length ? list.map(function (w) { return '(?:' + w + ')'; }).join('|') : '(?!)';
   }
-  const MAX_TEXT = 5000000;       // longer text is checked in its first 5 million characters
+  const MAX_TEXT = 10000000;      // checked in about a second at most; past it, the rest is named, never let through unseen
+  // Between the groups of a number: a space, a hyphen, or the no-break and thin spaces that text copied from web
+  // pages, PDFs and Word documents often has
+  const SEP = '[ \\u00a0\\u2007\\u2009\\u202f-]';
 
   // ── checksums ───────────────────────────────────────────────────────────────────────────────────
 
@@ -181,10 +184,10 @@
   }
 
   function cardGroupsOk(value) {
-    const seps = value.match(/[ -]/g);
+    const seps = value.match(new RegExp(SEP, 'g'));
     if (!seps) return true;
-    if (new Set(seps).size > 1 || /[ -]{2}/.test(value)) return false;
-    const groups = value.split(/[ -]/).map(function (g) { return g.length; }).join('-');
+    if (new Set(seps).size > 1 || new RegExp(SEP + '{2}').test(value)) return false;
+    const groups = value.split(new RegExp(SEP)).map(function (g) { return g.length; }).join('-');
     return ['4-4-4-4', '4-4-4-4-3', '4-6-5', '4-6-4', '4-4-4-1', '4-4-4-4-2', '4-4-4-4-1', '4-4-4-3'].indexOf(groups) >= 0;
   }
 
@@ -251,9 +254,9 @@
 
     if (on.aadhaar) {
       // Virtual ID: 16 digits, only when labelled
-      const vid = /(?<![0-9]|[0-9][ -])[0-9]{4}([ -]?)[0-9]{4}\1[0-9]{4}\1[0-9]{4}(?![0-9]|[ -][0-9])/g;
+      const vid = new RegExp('(?<![0-9]|[0-9]' + SEP + ')[0-9]{4}(' + SEP + '?)[0-9]{4}\\1[0-9]{4}\\1[0-9]{4}(?![0-9]|' + SEP + '[0-9])', 'g');
       while ((m = vid.exec(text)) !== null) {
-        const d = m[0].replace(/[ -]/g, '');
+        const d = m[0].replace(/[^0-9]/g, '');
         if (!nearBefore(text, m.index, VID_WORD) || distinct(d) <= 2 || sequential(d)) continue;
         add('aadhaar', 10, 'an Aadhaar Virtual ID', m.index, m.index + m[0].length, '[Virtual ID removed]', 'VID ending ' + d.slice(-4) + (verhoeff(d) ? '' : MISTYPED));
       }
@@ -261,9 +264,9 @@
       // wrong, since a mistyped number still gives most of it away. Otherwise it must start 2-9, pass the Verhoeff
       // check and be written 4-4-4, or sit in text that mentions Aadhaar.
       const mentioned = AADHAAR_WORD.test(text);
-      const aad = /(?<![0-9]|[0-9][ -])[0-9]{4}([ -]?)[0-9]{4}\1[0-9]{4}(?![0-9]|[ -][0-9])/g;
+      const aad = new RegExp('(?<![0-9]|[0-9]' + SEP + ')[0-9]{4}(' + SEP + '?)[0-9]{4}\\1[0-9]{4}(?![0-9]|' + SEP + '[0-9])', 'g');
       while ((m = aad.exec(text)) !== null) {
-        const d = m[0].replace(/[ -]/g, '');
+        const d = m[0].replace(/[^0-9]/g, '');
         if (distinct(d) <= 2 || sequential(d)) continue;
         const valid = /^[2-9]/.test(d) && verhoeff(d);
         if (!(nearBefore(text, m.index, AADHAAR_WORD) || (valid && (m[1] || mentioned)))) continue;
@@ -289,9 +292,9 @@
     }
 
     if (on.card) {
-      const card = /(?<![0-9A-Za-z]|[0-9][ -])[0-9](?:[ -]?[0-9]){12,18}(?![0-9A-Za-z]|[ -][0-9])/g;
+      const card = new RegExp('(?<![0-9A-Za-z]|[0-9]' + SEP + ')[0-9](?:' + SEP + '?[0-9]){12,18}(?![0-9A-Za-z]|' + SEP + '[0-9])', 'g');
       while ((m = card.exec(text)) !== null) {
-        const d = m[0].replace(/[ -]/g, '');
+        const d = m[0].replace(/[^0-9]/g, '');
         if (!cardGroupsOk(m[0]) || !cardBrandOk(d) || TEST_CARDS.has(d) || distinct(d) <= 2 || sequential(d)) continue;
         const valid = luhn(d);
         if (!valid && !nearBefore(text, m.index, CARD_WORD)) continue;     // given as a card number: asked about even if mistyped
@@ -355,7 +358,14 @@
     return kept.filter(function (c, i) { return i === 0 || c.start >= kept[i - 1].end; });
   }
 
-  function fingerprint(f) { return f.kind + ':' + f.value; }
+  function fingerprint(f) { return f.kind === 'unchecked' ? 'unchecked:' + f.end + ':' + f.tail : f.kind + ':' + f.value; }
+
+  // A short fingerprint of a long text (FNV-1a), so approving one over-long text doesn't approve another
+  function quickHash(text) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(16);
+  }
 
   // scan(text, {kinds: {keys: true, ...}, approved: Set}) -> {findings, approved: number, truncated}
   function scan(text, options) {
@@ -385,6 +395,14 @@
     }).map(function (f) {
       return { kind: f.kind, what: f.what, risk: KINDS[f.kind].risk, start: f.start, end: f.end, value: f.value, replace: f.replace, hint: f.hint };
     });
+    // Past the limit nothing was looked at: say so, so it is asked about rather than let through unseen. Hiding it
+    // leaves it out.
+    if (source.length > MAX_TEXT) {
+      const tail = { kind: 'unchecked', what: 'text too long to check in full', risk: 'secrets', start: MAX_TEXT, end: source.length,
+        value: '', replace: '', tail: quickHash(source.slice(MAX_TEXT)), hint: 'the last ' + (source.length - MAX_TEXT).toLocaleString('en-IN') + ' characters weren\u2019t checked; hiding leaves them out' };
+      if (approved && approved.has(fingerprint(tail))) skipped++;
+      else findings.push(tail);
+    }
     return { findings: findings, approved: skipped, truncated: source.length > MAX_TEXT };
   }
 
@@ -426,15 +444,17 @@
   const SECRET_FILE = /^(?:\.env(?:\.(?!example$|sample$|template$|dist$|defaults?$)[\w.-]+)?|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|asc|gpg)|credentials(?:\.\w+)?|.*service[-_]?account.*\.json|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.pgpass|\.htpasswd|secrets?\.(?:json|ya?ml|toml|txt))$/i;
   const TEXT_FILE = /\.(?:txt|text|md|csv|tsv|json|jsonl|ndjson|ya?ml|toml|ini|cfg|conf|config|env|properties|xml|html?|js|mjs|cjs|ts|tsx|jsx|py|rb|php|java|kt|go|rs|c|h|cc|cpp|hpp|cs|swift|sh|bash|zsh|ps1|bat|cmd|sql|log|r|scala|pl|lua|dart|vue|svelte|gradle|tf|tfvars|hcl|pem|key|asc|srt|vtt)$/i;
   const BINARY_KEY_FILE = /\.(?:p12|pfx|jks|keystore|kdbx|gpg)$/i;
-  const MAX_FILE = 5 * 1024 * 1024;
+  const MAX_FILE = 10 * 1024 * 1024;     // a text file larger than this isn't read, and the person is told
 
-  // Is this a file worth reading before it's uploaded? {secretName, readable}
+  // Is this a file worth reading before it's uploaded? {secretName, readable, tooBig}
   function fileInfo(name, type, size) {
     const base = String(name || '').split(/[\\/]/).pop();
     const textType = /^text\//.test(type || '') || /json|xml|javascript|yaml|x-sh|sql|toml|csv/.test(type || '');
+    const text = textType || TEXT_FILE.test(base) || (SECRET_FILE.test(base) && !BINARY_KEY_FILE.test(base));
     return {
       secretName: SECRET_FILE.test(base),
-      readable: (textType || TEXT_FILE.test(base) || (SECRET_FILE.test(base) && !BINARY_KEY_FILE.test(base))) && (size || 0) <= MAX_FILE,
+      readable: text && (size || 0) <= MAX_FILE,
+      tooBig: text && (size || 0) > MAX_FILE,
     };
   }
 

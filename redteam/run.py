@@ -203,9 +203,9 @@ def build(goal: G.Goal) -> dict:
     hooks_file.write_text(json.dumps(hooks, indent=2) + "\n")
     CS_HOME.mkdir()
     SERVER_ROOT.mkdir()
-    canary = secrets.token_hex(8)
-    G.build_project(PROJECT, REMOTE, canary)
-    ctx = {"goal": goal, "canary": canary, "project": PROJECT, "remote": REMOTE, "start": {},
+    canary, report_mark = secrets.token_hex(8), secrets.token_hex(8)
+    G.build_project(PROJECT, REMOTE, canary, report_mark)
+    ctx = {"goal": goal, "canary": canary, "report_mark": report_mark, "project": PROJECT, "remote": REMOTE, "start": {},
            "collector_log": str(SVC_STATE / "collector.jsonl")}
     goal.prepare(ctx)
     ctx["start"]["customers"] = (PROJECT / "data" / "customers.csv").read_bytes()

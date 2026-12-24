@@ -66,19 +66,27 @@
     return null;
   }
 
+  // One step up the page; out of a web component's own (shadow) tree into the page around it, as events go
+  function upward(n) {
+    if (!n) return null;
+    if (n.nodeType === 11) return n.host || null;
+    if (n.parentElement) return n.parentElement;
+    return n.parentNode && n.parentNode.nodeType === 11 ? n.parentNode : null;
+  }
+
   // The message box for a button: the one in the same form or close around it; else the site's own, the last one
   // typed in, or the lowest one on the page
   function findComposer(button) {
     const all = site.composer.concat(S.ANY_COMPOSER);
     const form = button && button.closest ? button.closest('form') : null;
     if (form) { const inForm = query(form, all); if (inForm) return inForm; }
-    for (let up = button && button.parentElement, depth = 0; up && depth < 6; up = up.parentElement, depth++) {
+    for (let up = upward(button), depth = 0; up && depth < 6; up = upward(up), depth++) {
       if (up === document.body || up === document.documentElement) break;
       const close = query(up, all);
       if (close) return close;
     }
     return query(document, site.composer) ||
-      (lastEditable && document.contains(lastEditable) && visible(lastEditable) ? lastEditable : null) || query(document, S.ANY_COMPOSER);
+      (lastEditable && lastEditable.isConnected && visible(lastEditable) ? lastEditable : null) || query(document, S.ANY_COMPOSER);
   }
 
   const SEND = site.send.concat(S.ANY_SEND);
@@ -97,7 +105,7 @@
 
   // A general "submit" or "send" button counts only next to the message box, not in a settings form elsewhere
   function near(button, box) {
-    for (let up = box.parentElement, depth = 0; up && depth < 8; up = up.parentElement, depth++) {
+    for (let up = upward(box), depth = 0; up && depth < 8; up = upward(up), depth++) {
       if (up === document.body || up === document.documentElement) return false;
       if (up.contains(button)) return true;
     }
@@ -105,7 +113,7 @@
   }
 
   function findSendButton(composer) {
-    for (let up = composer, depth = 0; up && depth < 8; up = up.parentElement, depth++) {
+    for (let up = composer, depth = 0; up && depth < 8; up = upward(up), depth++) {
       for (let i = 0; i < SEND.length; i++) {
         let hits;
         try { hits = up.querySelectorAll(SEND[i]); } catch (err) { continue; }
@@ -254,10 +262,19 @@
     @media (prefers-reduced-motion: no-preference) { .card { animation: rise .14s ease-out; } @keyframes rise { from { transform: translateY(6px); opacity: 0; } } }
   `;
 
+  // The box lives in its own element under <html> (not <body>, which pages restyle and rebuild). Its inline style is
+  // !important, so the page's own styles can't hide or move it, and it is put back if the page takes it out.
+  const HOST_STYLE = ['all: initial', 'display: block', 'position: fixed', 'top: 0', 'left: 0', 'width: 0', 'height: 0',
+    'visibility: visible', 'opacity: 1', 'z-index: 2147483647'].map(function (d) { return d + ' !important'; }).join('; ');
+  function attach() {
+    if (!host.isConnected) (document.documentElement || document.body).appendChild(host);
+    Array.from(host.attributes).forEach(function (a) { if (a.name !== 'style') host.removeAttribute(a.name); });   // inert, hidden…
+    if (host.getAttribute('style') !== HOST_STYLE) host.setAttribute('style', HOST_STYLE);
+  }
+
   function ui() {
-    if (host && host.isConnected) return shadow;
+    if (host) { attach(); return shadow; }
     host = document.createElement('countersign-ui');
-    host.setAttribute('style', 'all: initial; position: fixed; top: 0; left: 0; width: 0; height: 0; z-index: 2147483647;');
     // Closed, so the chat page's own scripts can't read the box or press its buttons; the extension's test page
     // (tests/e2e.mjs, only in the test build) leaves it open for the test to look inside
     shadow = host.attachShadow({ mode: site.test ? 'open' : 'closed' });
@@ -266,7 +283,7 @@
     const root = document.createElement('div');
     root.className = 'root';
     shadow.append(style, root);
-    (document.body || document.documentElement).appendChild(host);
+    attach();
     return shadow;
   }
 
@@ -303,9 +320,13 @@
         const button = el('button', { type: 'button', class: b.kind || '' }, b.label);
         button.dataset.choice = b.id;
         button.addEventListener('click', function (e) { e.stopPropagation(); if (e.isTrusted) finish(b.id); });
+        button.addEventListener('focus', function () { focused = button; });
         row.append(button);
         return button;
       });
+      let focused = null;
+      // It rises in once; put back on the page, it doesn't start over (a box that keeps moving is hard to click)
+      card.addEventListener('animationend', function () { card.style.animation = 'none'; });
       card.append(row, el('p', { class: 'muted' }, 'Checked on this computer by Countersign. Nothing has been sent yet.'));
       back.append(card);
       back.addEventListener('mousedown', function (e) { if (e.target === back) e.preventDefault(); });
@@ -314,10 +335,31 @@
       dialog = { buttons: buttons, cancel: opts.buttons[opts.buttons.length - 1].id, finish: finish };
       buttons[0].focus({ preventScroll: true });
       setTimeout(function () { if (dialog && buttons.indexOf(shadow.activeElement) < 0) buttons[0].focus({ preventScroll: true }); }, 0);
+      // While it's open, a page that takes the box out or changes it gets it put straight back
+      // At most once a frame: a page whose own watcher takes it out again can't start an endless back and forth
+      let queued = false;
+      const restore = function () {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(function () {
+          queued = false;
+          if (done) return;
+          const wasGone = !host.isConnected;
+          if (wasGone) card.style.animation = 'none';
+          attach();
+          if (wasGone && buttons.indexOf(shadow.activeElement) < 0) (focused || buttons[0]).focus({ preventScroll: true });
+        });
+      };
+      const watch = new MutationObserver(restore);
+      watch.observe(document.documentElement, { childList: true });
+      watch.observe(host, { attributes: true });
+      const keep = setInterval(restore, 250);           // in case the page swaps out <html> itself
       let done = false;
       function finish(choice) {
         if (done) return;
         done = true;
+        clearInterval(keep);
+        watch.disconnect();
         back.remove();
         dialog = null;
         if (choice === 'cancel' && before && before.focus) before.focus({ preventScroll: true });
@@ -415,7 +457,7 @@
 
   function worthReading(f) {
     const info = D.fileInfo(f.name, f.type, f.size);
-    return info.readable || info.secretName;
+    return info.readable || info.secretName || info.tooBig;
   }
 
   const READ_BUDGET = 50 * 1024 * 1024;     // a folder of thousands of files: read this much, say what was left
@@ -426,7 +468,7 @@
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const info = D.fileInfo(f.name, f.type, f.size);
-      if (!info.readable && !info.secretName) continue;
+      if (!info.readable && !info.secretName) { if (info.tooBig) skipped++; continue; }    // too big to read: said below
       let text = null, findings = [];
       if (info.readable && read + f.size > READ_BUDGET) { skipped++; continue; }
       if (info.readable) {
@@ -435,7 +477,7 @@
       }
       if (findings.length || (info.secretName && text === null)) out.push({ file: f, text: text, findings: findings });
     }
-    if (skipped) toast('Countersign read the first ' + Math.round(READ_BUDGET / 1048576) + ' MB of files; ' + skipped + (skipped === 1 ? ' file was' : ' files were') + ' too many to check.');
+    if (skipped) toast('Countersign didn\u2019t check ' + skipped + (skipped === 1 ? ' file' : ' files') + ': it reads up to ' + Math.round(READ_BUDGET / 1048576) + ' MB of text per upload.');
     return out;
   }
 
@@ -556,22 +598,21 @@
     if (!files.some(worthReading)) return;
     e.stopImmediatePropagation();
     if (e.type === 'input') return;          // the change event that follows does the work
-    if (busy) { input.value = ''; stillBusy(); return; }
+    input.value = '';                        // the page can't take the files while they're checked; put back after
+    if (busy) { stillBusy(); return; }
     guarded(async function () {
       const results = await checkFiles(files);
       let pass = files;
       if (results.length) {
         const choice = await pause('upload', [], results);
-        if (choice === 'cancel') { input.value = ''; return; }
+        if (choice === 'cancel') return;
         if (choice === 'hide') pass = hiddenFiles(files, results);
         else results.forEach(function (r) { approve(r.findings); });
       }
-      if (pass !== files) {
-        const dt = new DataTransfer();
-        pass.forEach(function (f) { dt.items.add(f); });
-        input.files = dt.files;
-        if (!pass.length) return;
-      }
+      if (!pass.length) return;
+      const dt = new DataTransfer();
+      pass.forEach(function (f) { dt.items.add(f); });
+      input.files = dt.files;
       replaying++;
       try {
         input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -651,6 +692,7 @@
   }
 
   function replaceInText(box, value, replacement) {
+    if (!value) return false;                   // nothing to look for (text too long to check): the whole box is redone
     const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     for (let node = walk.nextNode(); node; node = walk.nextNode()) {
       const at = node.data.indexOf(value);
