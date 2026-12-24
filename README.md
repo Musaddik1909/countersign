@@ -564,7 +564,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Musaddik1909/countersign@v0.2.0
+      - uses: Musaddik1909/countersign@v0.7.2
         with:
           allowed-signers: .github/allowed_signers   # optional
           require-countersign: true                   # optional

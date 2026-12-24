@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Musaddik1909/countersign/radar@v0.5.0
+      - uses: Musaddik1909/countersign/radar@v0.7.2
         with:
           fail-on: breaks             # red job when two pull requests will break a branch together
 ```
