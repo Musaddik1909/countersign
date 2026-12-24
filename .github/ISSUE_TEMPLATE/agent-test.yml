@@ -1,0 +1,77 @@
+name: Test report (Codex, Antigravity or another agent)
+description: You ran Countersign inside Codex CLI, Antigravity CLI or another agent. Tell us what happened.
+title: "Test report: <agent> <version> on <OS>"
+labels: ["test report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying it. The Codex and Antigravity adapters follow each tool's published hook
+        documentation, but they haven't been run inside the real agents before, so every report helps.
+
+        **Before you paste anything:** remove keys, passwords, customer data and anything else private.
+        If you found a way past Countersign, please don't post it here: see [SECURITY.md](https://github.com/Musaddik1909/countersign/blob/main/SECURITY.md).
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - OpenAI Codex CLI
+        - Google Antigravity CLI
+        - Gemini CLI
+        - Claude Code
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: For example the output of `codex --version` or `agy --version`.
+    validations:
+      required: true
+  - type: input
+    id: countersign-version
+    attributes:
+      label: Countersign version
+      description: The output of `python bin/countersign.py --version`.
+      placeholder: Countersign 0.7.2
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - WSL
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked?
+      description: Tick everything you saw working.
+      options:
+        - label: "`install` added the hooks and the agent ran them"
+        - label: Commands appeared in the record (`python bin/countersign.py log`)
+        - label: A risky step was held or paused (for example `rm -rf` on a folder, or reading `.env`)
+        - label: "An approval code (`approve CS-…`) let exactly that step run once"
+        - label: Receipts after commands
+        - label: The proof check (sent back to check after saying "fixed")
+        - label: "`install ... --remove` took the hooks out again"
+  - type: textarea
+    id: problems
+    attributes:
+      label: What didn't work, or surprised you?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or record lines
+      description: Hook output, error messages or lines from the record. Remove anything private first.
+      render: text

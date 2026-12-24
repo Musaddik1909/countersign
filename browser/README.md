@@ -87,14 +87,19 @@ Bundle intact: 38 receipts, none edited, removed or reordered.
 
 ## Install
 
-Not yet in the Chrome Web Store or Edge Add-ons. To install from this folder:
+Not yet in the Chrome Web Store or Edge Add-ons. To install:
 
-1. Open `chrome://extensions` (Chrome, Brave) or `edge://extensions` (Edge).
-2. Turn on **Developer mode**.
-3. Click **Load unpacked** and choose this `browser` folder.
-4. Reload any chat page that was already open.
+1. Download `countersign-browser-0.7.2.zip` from the [latest release](https://github.com/Musaddik1909/countersign/releases/latest)
+   and unzip it. (If you cloned this repository, you can use this `browser` folder instead.)
+2. Open `chrome://extensions` (Chrome, Brave) or `edge://extensions` (Edge).
+3. Turn on **Developer mode**.
+4. Click **Load unpacked** and choose the unzipped folder.
+5. Reload any chat page that was already open.
 
-`python browser/tools/package.py` makes the zip a store listing needs (in `browser/dist/`).
+To update, unzip the new release over the old folder and click the reload arrow on the extension's card. Your
+record and settings stay.
+
+`python browser/tools/package.py` makes the release zip (in `browser/dist/`).
 
 ## Honest limits
 

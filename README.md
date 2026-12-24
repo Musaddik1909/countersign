@@ -1,10 +1,30 @@
-# Countersign
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <img alt="Countersign: understand, approve and prove what your AI coding agent does" src="docs/assets/banner-light.svg" width="100%">
+  </picture>
+</p>
 
-**Understand, approve and prove what your AI coding agent does.**
+<p align="center">
+  <a href="https://github.com/Musaddik1909/countersign/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Musaddik1909/countersign?label=release&color=1f6f50"></a>
+  <img alt="Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-1f6f50">
+  <img alt="Python 3.8 or later, standard library only" src="https://img.shields.io/badge/python-3.8%2B%20%C2%B7%20stdlib%20only-59605c">
+  <img alt="Browser extension for Chrome, Edge and Brave" src="https://img.shields.io/badge/extension-Chrome%20%C2%B7%20Edge%20%C2%B7%20Brave-59605c">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-59605c"></a>
+</p>
 
-AI agents now run commands on our laptops and servers faster than we can follow. In 2026 a coding agent
-deleted a company's production database and its backups in nine seconds. Most people who use agents can't
-say what the agent ran today, who approved the risky parts, or whether "it's fixed" was ever checked.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#chat-assistants-in-the-browser">Browser extension</a> ·
+  <a href="#red-team-tests-what-it-doesnt-know">Red-team results</a> ·
+  <a href="#honest-limits">Honest limits</a> ·
+  <a href="#feedback">Feedback</a>
+</p>
+
+AI agents now run commands on our laptops and servers faster than we can follow. In April 2026 a coding agent
+[deleted a company's production database and its backups in nine seconds](https://www.tomshardware.com/tech-industry/artificial-intelligence/claude-powered-ai-coding-agent-deletes-entire-company-database-in-9-seconds-backups-zapped-after-cursor-tool-powered-by-anthropics-claude-goes-rogue).
+Most people who use agents can't say what the agent ran today, who approved the risky parts, or whether
+"it's fixed" was ever checked.
 
 Countersign closes that gap for Claude Code. It doesn't just block things. It makes every step something
 a person can understand, approve with full knowledge, and prove later.
@@ -61,6 +81,17 @@ In Claude Code:
 Restart Claude Code. Countersign needs Python 3.8 or later (`python3`, `python` or `py`), uses only the
 standard library, and works on Windows, macOS and Linux. Without Python the hooks step aside silently;
 they never block your work.
+
+**Browser extension** (Chrome, Edge, Brave). It isn't in the stores yet, so it installs from the release:
+
+1. Download `countersign-browser-0.7.2.zip` from the [latest release](https://github.com/Musaddik1909/countersign/releases/latest) and unzip it.
+2. Open `chrome://extensions` (or `edge://extensions`) and turn on **Developer mode**.
+3. Click **Load unpacked** and choose the unzipped folder.
+4. Reload any chat page that was already open.
+
+**Codex CLI or Antigravity CLI**: see [Other agents](#other-agents). Those adapters still need testing
+in real use, and [a test report](https://github.com/Musaddik1909/countersign/issues/new?template=agent-test.yml)
+helps a lot.
 
 ## What it watches
 
@@ -668,7 +699,9 @@ that step can run once, and the record says you approved it. The agent can't typ
 only in its own project, and it expires after an hour.
 
 The adapters follow each agent's published hook documentation (checked November 2026) and are tested against
-those documented events; they haven't yet been run inside every agent, so reports from real use are welcome.
+those documented events, but they haven't been run inside the real Codex or Antigravity yet. If you use
+either, please try it and [send a test report](https://github.com/Musaddik1909/countersign/issues/new?template=agent-test.yml):
+what worked, what didn't, and the agent's version.
 Gemini CLI stopped serving most accounts in June 2026; Antigravity CLI is its successor.
 
 Cursor, Copilot and other agents read `AGENTS.md`: paste [docs/AGENTS.md](docs/AGENTS.md) into yours for the
@@ -684,6 +717,12 @@ node browser/tests/e2e.cjs                             # the browser extension i
 
 The skill's behaviour tests (receipts, proof, deletions) live in `skills/countersign/evals/` and run with
 `claude plugin eval skills/countersign --allow-tools Write,Edit,Bash --scaffold`.
+
+## Feedback
+
+- **Tried it with Codex or Antigravity?** [Send a test report](https://github.com/Musaddik1909/countersign/issues/new?template=agent-test.yml).
+- **Something wrong, or a pause that shouldn't happen?** [Open a bug report](https://github.com/Musaddik1909/countersign/issues/new?template=bug.yml).
+- **Found a way past Countersign?** Please report it privately, as [SECURITY.md](SECURITY.md) explains, so it can be fixed before it's public.
 
 ## License
 

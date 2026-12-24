@@ -1,0 +1,51 @@
+name: Bug report
+description: Something is wrong, a message is unclear, or a pause happens when it shouldn't.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you paste anything:** remove keys, passwords, customer data and anything else private.
+        If you found a way past Countersign, please don't post it here: see [SECURITY.md](https://github.com/Musaddik1909/countersign/blob/main/SECURITY.md).
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - Claude Code plugin
+        - Browser extension
+        - Codex / Antigravity / Gemini adapter
+        - Radar, undo or other git features
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`python bin/countersign.py --version`, or the version on the extension's card."
+      placeholder: "0.7.2"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Where you ran it
+      description: Operating system, and the agent or browser with its version.
+      placeholder: Windows 11, Claude Code 2.1.x / Edge 131
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The pause message, error or record lines. Remove anything private first.
+      render: text
