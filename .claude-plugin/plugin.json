@@ -1,6 +1,6 @@
 {
   "name": "countersign",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Understand, approve and prove what your AI coding agent does: plain-language receipts for every command, informed approval for risky actions, a tamper-evident activity record, no claim of 'done' without evidence, undo for every git step, and a radar for pull requests that will clash.",
   "author": { "name": "Musaddik1909", "url": "https://github.com/Musaddik1909" },
   "homepage": "https://github.com/Musaddik1909/countersign",

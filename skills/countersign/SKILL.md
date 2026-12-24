@@ -57,6 +57,11 @@ When Countersign says it **can't read** a command (a program name built at run t
 into a shell, code that decodes itself), offer the plain version instead: the exact command, or the script saved
 to a file the person can read. Don't look for another way to run the same thing.
 
+Code you write yourself (`python -c`, a script in a temporary folder, a new script in the project) is worked out
+before it runs, so write the file names, commands and addresses it uses out in full. A name read from a file or
+put together while the code runs pauses, because nobody can check it first. That is a reason to write plainer
+code, not to hide the name better.
+
 ## Git
 
 - **Work from a fresh copy.** Before pushing, merging or rebasing, `git fetch` if the pause says the copy is

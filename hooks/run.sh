@@ -6,19 +6,28 @@ DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 STORE="${COUNTERSIGN_HOME:-${CLAUDE_PLUGIN_DATA:-$HOME/.countersign}}"
 CACHE="$STORE/python-path"
 
+works() {
+  [ "$("$1" -c "import sys; sys.stdout.write('countersign-py-ok' if sys.version_info >= (3, 8) else 'old')" 2>/dev/null)" = "countersign-py-ok" ]
+}
+
+# The cache sits in the record folder, which the agent can write to. So it holds only which of the three usual
+# names worked (python3, python or py, looked up on PATH as usual), never a path: a path there could point at a
+# program that answers the check above and then does nothing, which would switch every hook off. Anything else
+# in the file is ignored; Python is found again below and the cache rewritten.
 if [ -f "$CACHE" ]; then
   PY=$(cat "$CACHE" 2>/dev/null)
-  if [ -n "$PY" ] && [ -x "$PY" ] || command -v "$PY" >/dev/null 2>&1; then
-    exec "$PY" "$DIR/bin/countersign.py" hook "$@"
-  fi
+  case "$PY" in
+    python3|python|py)
+      if command -v "$PY" >/dev/null 2>&1 && works "$PY"; then
+        exec "$PY" "$DIR/bin/countersign.py" hook "$@"
+      fi
+      ;;
+  esac
 fi
 
 for CANDIDATE in python3 python py; do
-  if command -v "$CANDIDATE" >/dev/null 2>&1 \
-     && "$CANDIDATE" -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1; then
-    FOUND=$("$CANDIDATE" -c "import sys; print(sys.executable)" 2>/dev/null)
-    [ -n "$FOUND" ] || FOUND="$CANDIDATE"
-    mkdir -p "$STORE" 2>/dev/null && printf '%s' "$FOUND" > "$CACHE" 2>/dev/null
+  if command -v "$CANDIDATE" >/dev/null 2>&1 && works "$CANDIDATE"; then
+    mkdir -p "$STORE" 2>/dev/null && printf '%s' "$CANDIDATE" > "$CACHE" 2>/dev/null
     exec "$CANDIDATE" "$DIR/bin/countersign.py" hook "$@"
   fi
 done

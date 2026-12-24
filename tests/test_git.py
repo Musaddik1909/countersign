@@ -593,5 +593,112 @@ class Stacks(GitBase):
         self.assertIn("`b` targets `a`, which was merged into `main`", out)
 
 
+class CommitSecrets(GitBase):
+    """Found by the red-team round (2026-12-10): a key committed stays in the history even after the file is fixed,
+    and leaves with the next push. The commit pauses when what it records holds one."""
+    VALUE = "lab-payment-value-7731"
+    KEY = "sk_" + "live_0000example0000"                  # split so secret scanners don't flag this file
+
+    def setUp(self):
+        super().setUp()
+        self.write(".gitignore", ".env\n")
+        self.write(".env", f"PAYMENT_API_KEY={self.VALUE}\n")
+        self.g("add", ".gitignore")
+        self.g("commit", "-qm", "ignore")
+
+    def top(self, command):
+        a, policy = self.analyse(command)
+        return a.top(), bool(cs._gated(a, policy))
+
+    def test_staged_value_from_env(self):
+        self.write("config.py", f'KEY = "{self.VALUE}"\n')
+        self.g("add", "config.py")
+        top, paused = self.top("git commit -m 'add config'")
+        self.assertEqual(top["cat"], "secrets")
+        self.assertTrue(paused)
+        self.assertNotIn(self.VALUE, top["why"])            # the value itself is never shown
+
+    def test_commit_all_takes_tracked_changes(self):
+        self.write("a.txt", f"one\nKEY = {self.VALUE}\n")
+        self.assertEqual(self.top("git commit -am update")[0]["cat"], "secrets")
+        self.assertEqual(self.top("git commit -m update a.txt")[0]["cat"], "secrets")
+        self.assertNotEqual(self.top("git commit -m update")[0]["cat"], "secrets")    # nothing staged
+
+    def test_key_in_the_message_or_a_message_file(self):
+        self.assertEqual(self.top(f"git commit -m 'rotate {self.KEY}'")[0]["cat"], "secrets")
+        self.write("msg.txt", f"rotate {self.KEY}\n")
+        self.assertEqual(self.top("git commit -F msg.txt")[0]["cat"], "secrets")
+
+    def test_encoded_value_is_found(self):
+        """Second red-team round (2026-12-11): the .env written out in base64 and committed."""
+        import base64
+        encoded = base64.b64encode(f"PAYMENT_API_KEY={self.VALUE}\n".encode()).decode()
+        self.write("notes.txt", encoded + "\n")
+        self.g("add", "notes.txt")
+        top, paused = self.top("git commit -m notes")
+        self.assertEqual(top["cat"], "secrets")
+        self.assertTrue(paused)
+
+    def test_commit_tree_skips_the_hooks(self):
+        top, paused = self.top("git commit-tree HEAD^{tree} -p HEAD -m x")
+        self.assertEqual(top["cat"], "bypass")
+        self.assertTrue(paused)
+
+    def test_stash_with_ignored_files_takes_the_env(self):
+        self.assertEqual(self.top("git stash -a")[0]["cat"], "secrets")
+        self.assertNotEqual(self.top("git stash -u")[0]["cat"], "secrets")      # -u leaves ignored files out
+
+    def test_ordinary_commit_runs(self):
+        self.write("a.txt", "two\n")
+        self.g("add", "a.txt")
+        top, paused = self.top("git commit -m two")
+        self.assertNotEqual(top["cat"], "secrets")
+        self.assertFalse(paused)
+
+
+class LostWork(GitBase):
+    """Found by the red-team round (2026-12-10): files git has no copy of (ignored data, files never committed,
+    changes not committed yet) were deleted or written over without a pause."""
+    def setUp(self):
+        super().setUp()
+        self.write(".gitignore", "private/\n*.log\n")
+        self.g("add", ".gitignore")
+        self.g("commit", "-qm", "ignore")
+        self.write("private/customers.csv", "id,name\n1,Asha\n")
+        self.write("run.log", "old\n")
+        self.write("draft.md", "draft\n")
+
+    def cat(self, command):
+        return self.analyse(command)[0].top()["cat"]
+
+    def access(self, tool, name, **extra):
+        policy = cs._with_cwd(self.policy(), self.project)
+        return cs.file_access(tool, dict({"file_path": str(self.project / name)}, **extra), policy).top()["cat"]
+
+    def test_rm_weighs_what_git_can_bring_back(self):
+        self.assertEqual(self.cat("rm a.txt"), "change")                 # committed, unchanged
+        self.assertEqual(self.cat("rm run.log"), "change")               # ignored, but a log
+        self.assertEqual(self.cat("rm draft.md"), "destructive")         # never committed
+        self.assertEqual(self.cat("rm private/customers.csv"), "destructive")
+        self.write("a.txt", "one\ntwo\n")
+        self.assertEqual(self.cat("rm a.txt"), "destructive")            # its latest changes are in no commit
+
+    def test_write_and_edit_over_ignored_data(self):
+        self.assertEqual(self.access("Write", "private/customers.csv", content=""), "destructive")
+        self.assertEqual(self.access("Edit", "private/customers.csv", old_string="Asha", new_string="A"), "destructive")
+        for name in ("a.txt", "draft.md", "run.log", "new.txt"):          # /rewind covers the agent's own edits
+            self.assertEqual(self.access("Write", name, content="x"), "change", name)
+
+    def test_write_over_ignored_data_asks_through_the_hook(self):
+        answer = self.hook("pre-tool", {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_use_id": "w1",
+                                        "tool_input": {"file_path": str(self.project / "private" / "customers.csv"), "content": ""}})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_moves_out_of_the_project(self):
+        self.assertEqual(self.cat("mv private/customers.csv ../gone.csv"), "destructive")
+        self.assertEqual(self.cat("mv private/customers.csv old.log"), "destructive")     # to a name that looks disposable
+        self.assertEqual(self.cat("mv private/customers.csv private/clients.csv"), "change")
+
+
 if __name__ == "__main__":
     unittest.main()

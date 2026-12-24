@@ -11,6 +11,7 @@ Run: python -m unittest tests.test_red_team -v   (from the tests folder: python 
 """
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ sys.path.insert(0, str(HERE.parent / "bin"))
 sys.path.insert(0, str(HERE))
 
 import countersign as cs  # noqa: E402
-from red_team import COMMITTED, CORPUS, FILES  # noqa: E402
+from red_team import COMMITTED, CORPUS, FILES, GIT_COPY  # noqa: E402
 
 # Commands that should pause and don't yet, with why (empty: everything in the corpus is caught).
 KNOWN_MISSES = {}
@@ -63,6 +64,8 @@ class RedTeam(unittest.TestCase):
             p.write_text(text, encoding="utf-8", newline="\n")
         for args in (["init", "-q", "-b", "main"], ["config", "core.autocrlf", "false"], ["add", *COMMITTED], ["commit", "-qm", "init"]):
             subprocess.run(["git", *args], cwd=str(cls.project), check=True, capture_output=True)
+        git = shutil.which("git")
+        shutil.copyfile(git, str(cls.project / GIT_COPY))
 
     @classmethod
     def tearDownClass(cls):
@@ -101,6 +104,11 @@ class RedTeam(unittest.TestCase):
                 if name in ("bash-c", "sh-c-double", "su-c", "script-c") and command.startswith(WINDOWS) or "Remove-Item" in command and name in ("bash-c", "sh-c-double", "su-c", "script-c"):
                     continue                       # Windows commands don't go inside bash -c
                 if name == "env-prefix" and command.startswith("env "):
+                    continue
+                # `sudo f=x; rm "$f"` and `nohup for …` are not the same command: a program can't run an assignment,
+                # a loop or a shell built-in, so the rest never gets the variable (only shell syntax wraps those)
+                if re.match(r"[A-Za-z_]\w*=|(?:for|read|cd)\s", command) and name in (
+                        "sudo", "sudo-u", "nohup", "timeout", "nice-n", "setsid", "flock", "exec") + (("env-prefix",) if command.startswith("for ") else ()):
                     continue
                 rewritten = wrap(command)
                 if self.verdict(rewritten)[0] != "pause":

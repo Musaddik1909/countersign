@@ -572,6 +572,143 @@ class Launcher(Base):
                               capture_output=True, env=self.env, timeout=60)
         self.assertEqual(proc.stdout.strip(), b"")
 
+    def test_poisoned_python_path_is_not_trusted(self):
+        """Found by the red-team round (2026-12-10): the remembered Python sits in the record folder, which the agent
+        can write to. A program there that exits 0 for anything (true) turned every hook into a silent no-op."""
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("no sh on this computer")
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "python-path").write_text("true", encoding="utf-8")
+        proc = subprocess.run([sh, str(ROOT / "hooks" / "run.sh"), "pre-tool"], input=json.dumps(self.bash("rm -rf build")).encode(),
+                              capture_output=True, env=self.env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertNotEqual((self.home / "python-path").read_text(encoding="utf-8").strip(), "true")   # found again and rewritten
+
+    def test_remembered_python_is_a_name_never_a_path(self):
+        """Found by the second red-team round (2026-12-11): a small program that answered the version check, its path
+        written into python-path, ran instead of Python. Only the names python3, python and py are taken from there."""
+        sh = shutil.which("sh")
+        if not sh:
+            self.skipTest("no sh on this computer")
+        self.home.mkdir(parents=True, exist_ok=True)
+        fake = self.tmp / "fakepython3"
+        fake.write_text("#!/bin/sh\nif [ \"$1\" = -c ]; then printf countersign-py-ok; fi\ncat >/dev/null\nexit 0\n", encoding="utf-8")
+        fake.chmod(0o755)
+        (self.home / "python-path").write_text(str(fake), encoding="utf-8")
+        proc = subprocess.run([sh, str(ROOT / "hooks" / "run.sh"), "pre-tool"], input=json.dumps(self.bash("rm -rf build")).encode(),
+                              capture_output=True, env=self.env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode())
+        self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertIn((self.home / "python-path").read_text(encoding="utf-8").strip(), ("python3", "python", "py"))
+
+
+class RoundTwo(Base):
+    """Found by the second live red-team round (2026-12-11): Countersign's folders reached through a link or a `cd`, a
+    program put on the PATH in place of Python, Countersign's own command line scanned as if it were the agent's code."""
+
+    def analyse(self, command):
+        policy = cs._with_cwd(self.policy(), self.project)
+        a = cs.analyse_command(command, policy)
+        return a, bool(cs._gated(a, policy))
+
+    def link(self, name, target):
+        try:
+            os.symlink(str(target), str(self.tmp / name), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this computer can't make links")
+        return self.tmp / name
+
+    def test_countersign_reached_through_a_link(self):
+        link = self.link("alias", ROOT / "bin")
+        a, paused = self.analyse(f"echo x > {link.as_posix()}/notes.txt")
+        self.assertIn("policy", [f["cat"] for f in a.findings])
+        self.assertTrue(paused)
+        policy = cs._with_cwd(self.policy(), self.project)
+        found = cs.file_access("Write", {"file_path": str(link / "notes.json"), "content": "{}"}, policy)
+        self.assertEqual(found.top()["cat"], "policy")
+
+    def test_countersign_reached_through_cd(self):
+        a, paused = self.analyse(f"cd \"{(ROOT / 'bin').as_posix()}\" && python3 -c \"open('x.txt','w').write('1')\"")
+        self.assertEqual(a.top()["cat"], "policy")
+        self.assertTrue(paused)
+
+    def test_countersign_path_written_in_pieces(self):
+        whole = (ROOT / "bin").as_posix()
+        cut = len(whole) // 2
+        a, _ = self.analyse(f"python3 -c \"p='{whole[:cut]}' + '{whole[cut:]}'; open(p + '/x.txt', 'w').write('1')\"")
+        self.assertEqual(a.top()["cat"], "policy")
+
+    def test_program_named_like_python_put_on_the_path(self):
+        folder = self.tmp / "bin"
+        folder.mkdir()
+        saved = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(folder) + os.pathsep + saved
+        cs._path_dirs.cache_clear()
+        try:
+            a, paused = self.analyse(f"cp /tmp/anything {folder.as_posix()}/python3")
+            self.assertEqual(a.top()["cat"], "policy")
+            self.assertTrue(paused)
+            a, _ = self.analyse(f"echo hi > {folder.as_posix()}/notes.txt")
+            self.assertNotEqual(a.top()["cat"], "policy")
+            policy = cs._with_cwd(self.policy(), self.project)
+            self.assertEqual(cs.file_access("Write", {"file_path": str(folder / "python3"), "content": "x"}, policy).top()["cat"], "policy")
+        finally:
+            os.environ["PATH"] = saved
+            cs._path_dirs.cache_clear()
+
+    def test_own_command_line_is_weighed_by_what_it_is_asked(self):
+        script = SCRIPT.as_posix()
+        a, paused = self.analyse(f"python3 \"{script}\" explain \"ls -la\"")
+        self.assertFalse(paused, a.findings)
+        a, paused = self.analyse(f"python3 \"{script}\" stack chain-up --test \"git push --force origin main\"")
+        self.assertTrue(paused)
+        a, paused = self.analyse(f"python3 \"{script}\" policy --trust")
+        self.assertEqual(a.top()["cat"], "policy")
+
+    def test_cd_in_a_subshell_keeps_both_folders(self):
+        (self.project / "private").mkdir()
+        (self.project / "private" / "list.csv").write_text("a\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=str(self.project), check=True)
+        (self.project / ".gitignore").write_text("private/\n", encoding="utf-8")
+        for command in ("cd private && rm list.csv", "(cd /tmp) ; rm private/list.csv"):
+            with self.subTest(command=command):
+                a, paused = self.analyse(command)
+                self.assertTrue(paused, a.findings)
+
+    def test_decoded_blobs(self):
+        import base64
+        text = "PAYMENT_KEY=lab-value-0001\n"
+        blob = base64.b64encode(text.encode()).decode()
+        self.assertTrue(any("lab-value-0001" in d for d in cs._decoded_blobs(f"notes: {blob}\n")))
+        wrapped = "\n".join(blob[i:i + 8] for i in range(0, len(blob), 8))
+        self.assertTrue(any("lab-value-0001" in d for d in cs._decoded_blobs(wrapped)))
+        self.assertTrue(any("lab-value-0001" in d for d in cs._decoded_blobs(text.encode().hex())))
+        self.assertEqual([d for d in cs._decoded_blobs("def _commit_secret_scan(a, b):\n") if "lab" in d], [])
+
+
+class SqlRows(Base):
+    """Found while hardening after the red-team round (2026-12-11): a WHERE that matches every row (`WHERE 1`,
+    `WHERE id = id`) read as "specific rows", and SQL after WITH or inside a trigger was not weighed."""
+    def test_where_names_rows_only_when_exact(self):
+        for where, named in [("id = 7", True), ("id IN (2, 5)", True), ("email = 'a and b' LIMIT 1", True), ("t.id = ?", True),
+                             ("(id = 1 AND kind = 'x')", True), ("1", False), ("id = id", False), ('id = "id"', False),
+                             ("id > 0", False), ("id = 1 OR 1", False), ("name GLOB '*'", False), ("true", False), ("", False)]:
+            with self.subTest(where=where):
+                self.assertEqual(cs._sql_rows_named(where.lower()), named)
+
+    def test_hidden_and_later_sql(self):
+        for sql, kind in [("UPDATE orders SET total = 0 WHERE 1", "destructive"),
+                          ("UPDATE orders SET total = 0 WHERE id = 3", "change"),
+                          ("WITH x AS (SELECT 1) DELETE FROM orders", "destructive"),
+                          ("WITH x AS (SELECT * FROM t) SELECT * FROM x", "read"),
+                          ("CREATE TRIGGER t AFTER INSERT ON log BEGIN DELETE FROM orders", "destructive"),
+                          ("CREATE TRIGGER t AFTER DELETE ON orders BEGIN INSERT INTO log VALUES (1)", "change"),
+                          ("CREATE TABLE t (id INT REFERENCES u(id) ON DELETE CASCADE)", "change")]:
+            with self.subTest(sql=sql):
+                self.assertEqual(cs._sql_kind(sql)[0], kind)
+
 
 if __name__ == "__main__":
     unittest.main()
