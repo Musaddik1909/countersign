@@ -1,0 +1,75 @@
+{
+  "manifest_version": 3,
+  "name": "Countersign for chat assistants",
+  "short_name": "Countersign",
+  "version": "0.7.0",
+  "description": "Pauses before keys, passwords, card numbers, Aadhaar, PAN or GSTIN go to a chat assistant. Checks on your own computer.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Countersign",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "permissions": [
+    "storage",
+    "contextMenus"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*",
+        "https://aistudio.google.com/*",
+        "https://notebooklm.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*",
+        "https://chat.deepseek.com/*",
+        "https://grok.com/*",
+        "https://chat.mistral.ai/*",
+        "https://www.meta.ai/*",
+        "https://meta.ai/*",
+        "https://poe.com/*",
+        "https://huggingface.co/chat*",
+        "https://chat.qwen.ai/*"
+      ],
+      "js": [
+        "src/keys.js",
+        "src/detect.js",
+        "src/sites.js",
+        "src/settings.js",
+        "src/content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "commands": {
+    "check-answer": {
+      "suggested_key": {
+        "default": "Alt+Shift+K"
+      },
+      "description": "Ask the assistant to check its last answer"
+    }
+  },
+  "minimum_chrome_version": "111",
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'none'"
+  }
+}

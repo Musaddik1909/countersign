@@ -19,6 +19,7 @@ a person can understand, approve with full knowledge, and prove later.
 | You learn nothing | **You learn as it works**: the first time a command or option appears, the agent is told to explain it |
 | An agent's `git reset --hard`, bad merge or deleted branch is final | **Undo for every git step**: each step's before and after is recorded, work it throws away is saved first, and `countersign undo` puts it back |
 | Two pull requests pass on their own and break `main` together | **A pull-request radar**: every open pull request dry-run against its target and against the others, including clashes git can't see (two Alembic heads, one protobuf field number used twice) |
+| A key or a client's Aadhaar number pasted into ChatGPT | **A browser extension** for chat assistants: it pauses before keys, passwords, card numbers, Aadhaar, PAN or GSTIN go into a chat, and checks on your own computer |
 
 ## What it looks like
 
@@ -444,6 +445,33 @@ python bin/countersign.py resolve [--regenerate]                    # settle rul
 python bin/countersign.py policy --levels                           # the git levels and how they're set
 ```
 
+## Chat assistants in the browser
+
+Most people use AI in a browser, not a terminal. The [browser extension](browser/README.md) (Chrome, Edge, Brave)
+checks what you paste, drop, upload or send to ChatGPT, Claude, Gemini, Copilot, Perplexity and nine other chat
+assistants, before it gets there:
+
+```
+Countersign
+This message has 2 things that look private
+  an API key (sk-…)          sk-pro…Uv8x
+  an Aadhaar number          XXXX XXXX 0124
+If you go on, they go to ChatGPT.
+[ Hide them and send ]  [ Send as it is ]  [ Go back ]
+```
+
+It looks for the same key formats the plugin keeps out of commits (one list, in `bin/countersign_knowledge.json`),
+passwords set in config and `.env` text, and Indian identifiers checked the way they are issued: Aadhaar numbers by
+their Verhoeff check digit, PAN by its holder type, GSTIN by its check character, card numbers by Luhn. **Hide them**
+swaps each for a stand-in (`[API key removed]`, `XXXX XXXX 0124`) so the question still makes sense. Text files are
+read before upload and can go as a cleaned copy.
+
+Select a sentence in an answer and **Check this** writes a request to check it (how sure, based on what, what to
+verify yourself) for you to send. Each pause goes in a record on your computer, in the same Agent Receipt format
+(what kind of thing, which site, what you chose; never the text), and `verify` checks an exported one. For a team
+that needs to know which AI tools are used, it can also record which assistants messages went to. The extension makes
+no network requests.
+
 ## Beyond one computer
 
 **An open format.** `export` writes the record as an [Agent Receipt](spec/README.md) bundle: a published JSON
@@ -545,6 +573,12 @@ Countersign helps you meet these obligations; it does not make you compliant on 
   or later and the full history (`fetch-depth: 0` in CI).
 - **Stacks worked out from branches alone are a guess** when both a branch and its parent moved on; `stack`
   marks those, and `stack save` records the real order.
+- **The browser extension finds what looks like the patterns it knows.** A password with no name beside it, or a
+  client's plans in plain words, goes through. Typed text is checked when it is sent, and some sites (Grok and
+  Perplexity, in a check on 24 December 2026) read the message box as you type, so paste private things rather than
+  typing them. It was tested on local pages built like the chat sites and, signed out, on six of the real ones;
+  sites that need you to sign in first haven't been tried yet.
+  [Its own list of limits](browser/README.md#honest-limits).
 - Records stay on your computer. Nothing is sent anywhere. The radar only reads from your git host.
 
 ## Why rules and not a small AI model
@@ -612,6 +646,7 @@ same habits (receipts, asking before risky steps, no claim without proof), witho
 ```
 python -m unittest discover -s tests -v
 python benchmark/run.py --scenario fix-and-report      # one real agent run; see benchmark/README.md
+node browser/tests/e2e.cjs                             # the browser extension in a real browser; see browser/README.md
 ```
 
 The skill's behaviour tests (receipts, proof, deletions) live in `skills/countersign/evals/` and run with

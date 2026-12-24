@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Countersign</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  body { width: 320px; }
+  main { padding: 16px; display: grid; gap: 14px; }
+  .head { display: flex; gap: 10px; align-items: center; }
+  .head img { width: 28px; height: 28px; }
+  #counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  #counts div { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  #counts b { display: block; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .buttons { display: grid; gap: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="head"><img src="icons/48.png" alt=""><h1>Countersign</h1></div>
+  <p id="status" class="muted">Looking at this page…</p>
+  <div id="counts" aria-label="This computer's record">
+    <div><b id="n-paused">0</b><span class="small muted">paused</span></div>
+    <div><b id="n-hidden">0</b><span class="small muted">hidden</span></div>
+    <div><b id="n-cancelled">0</b><span class="small muted">stopped</span></div>
+  </div>
+  <div class="buttons">
+    <button id="check" class="primary" hidden>Ask it to check its last answer</button>
+    <button id="settings">Settings and record</button>
+  </div>
+  <p class="small muted">Everything is checked on this computer. Countersign sends nothing anywhere.</p>
+</main>
+<script src="src/sites.js"></script>
+<script src="src/record.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

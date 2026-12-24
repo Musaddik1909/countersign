@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Countersign settings</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+  main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; display: grid; gap: 20px; }
+  header { display: flex; gap: 12px; align-items: center; }
+  header img { width: 40px; height: 40px; }
+  .kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 20px; }
+  .found { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .found li { background: var(--chip); border-radius: 8px; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .found code { color: var(--muted); }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); background: var(--chip); }
+  tr:last-child td { border-bottom: 0; }
+  td.when { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .field { display: grid; gap: 6px; }
+  .field label { font-weight: 500; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icons/48.png" alt="">
+    <div>
+      <h1>Countersign for chat assistants</h1>
+      <p class="muted small" id="version"></p>
+    </div>
+  </header>
+
+  <section class="card" aria-labelledby="h-look">
+    <div>
+      <h2 id="h-look">What to look for</h2>
+      <p class="muted">Before any of these go to a chat assistant, Countersign pauses and asks.</p>
+    </div>
+    <div class="kinds" id="kinds"></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-when">
+    <h2 id="h-when">When to check</h2>
+    <label class="check"><input type="checkbox" id="paste"><span>What I paste or drag into a chat, and text that lands in one go (dictation, autofill)</span></label>
+    <label class="check"><input type="checkbox" id="send"><span>A message when I send it (catches what I typed)</span></label>
+    <label class="check"><input type="checkbox" id="files"><span>Text files before they're uploaded (.env, .txt, .csv, code and the like; PDFs, Office files and pictures aren't read)</span></label>
+  </section>
+
+  <section class="card" aria-labelledby="h-try">
+    <div>
+      <h2 id="h-try">Try it</h2>
+      <p class="muted">Paste anything here to see what Countersign would find. It stays on this page.</p>
+    </div>
+    <textarea id="try" rows="4" spellcheck="false" placeholder="DB_PASSWORD=…, a card number, an Aadhaar number…"></textarea>
+    <ul class="found" id="try-out" aria-live="polite"></ul>
+  </section>
+
+  <section class="card" aria-labelledby="h-checkthis">
+    <div>
+      <h2 id="h-checkthis">Asking the assistant to check</h2>
+      <p class="muted">Select a sentence in an answer and click <b>Check this</b>, right-click it, or press <span class="mono" id="shortcut">Alt+Shift+K</span> to check the whole last answer. Countersign writes the request in the message box; you read it and send it.</p>
+    </div>
+    <label class="check"><input type="checkbox" id="checkThis"><span>Show <b>Check this</b> when I select text in an answer</span></label>
+    <div class="field">
+      <label for="p-selection">Request for selected text (<span class="mono">{quote}</span> is the selection)</label>
+      <textarea id="p-selection" rows="3"></textarea>
+    </div>
+    <div class="field">
+      <label for="p-answer">Request for the whole last answer</label>
+      <textarea id="p-answer" rows="3"></textarea>
+    </div>
+    <div class="row"><button id="reset-prompts">Use the original wording</button></div>
+  </section>
+
+  <section class="card" aria-labelledby="h-record">
+    <div>
+      <h2 id="h-record">Record</h2>
+      <p class="muted">Kept on this computer. It holds what kind of thing was found, on which site, and what you chose: never the text itself. Each entry is fingerprinted and chained to the one before, so editing it afterwards shows (the same format as the Countersign plugin; <span class="mono">countersign.py verify</span> checks an export).</p>
+    </div>
+    <label class="check"><input type="checkbox" id="keepRecord"><span>Keep a record of pauses</span></label>
+    <label class="check"><input type="checkbox" id="recordUse"><span>Also record each message sent to a chat assistant, without its text (for a team that needs to know which AI tools are used)</span></label>
+    <div class="field">
+      <label for="name">Your name in the record (optional)</label>
+      <input type="text" id="name" maxlength="80" placeholder="the person at the browser">
+    </div>
+    <p id="record-status" class="muted"></p>
+    <div class="row">
+      <button id="verify">Check the record</button>
+      <button id="export" class="primary">Export for countersign verify</button>
+      <button id="clear" class="danger">Clear the record</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">When</th><th scope="col">Where</th><th scope="col">What</th><th scope="col">Choice</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h-privacy">
+    <h2 id="h-privacy">What Countersign does with your data</h2>
+    <p>Nothing leaves your computer because of Countersign. It reads what you paste, drop, upload or send on the chat sites it lists, only to look for the things above, and it makes no network requests (its pages are not allowed to). Settings and the record live in this browser's own storage for extensions and are not synced. Removing the extension removes them.</p>
+    <p class="muted small">It is a guard, not a guarantee: it can miss things that don't look like the patterns it knows, and a site can change its page so a send button isn't recognised (what you paste is still checked). Some sites read the message box as you type, so paste private things rather than typing them.</p>
+  </section>
+</main>
+<script src="src/keys.js"></script>
+<script src="src/detect.js"></script>
+<script src="src/record.js"></script>
+<script src="src/settings.js"></script>
+<script src="options.js"></script>
+</body>
+</html>

@@ -773,5 +773,94 @@
       "ruby": "\\beval\\b|\\binstance_eval\\b|\\bclass_eval\\b|\\bmodule_eval\\b|\\binstance_exec\\b|\\b(?:public_)?send\\s*\\(|\\bconst_get\\b|\\bmethod\\s*\\(|%x[\\[{(|/!]|`[^`]*#\\{|\\bFiddle\\b|\\bDL\\b",
       "perl": "\\beval\\s*[{(\\\"'$]|&\\$\\w+|&\\{|->\\$\\w+|\\bqx\\s*[^\\w\\s]|`[^`]*\\$|\\bsyscall\\b|\\bDynaLoader\\b|\\bXSLoader\\b|\\bdo\\s+\\$"
     }
+  },
+  "key_formats": {
+    "_about": "Keys in a format that gives them away. The plugin looks for these in what is about to be committed; the browser extension looks for them in what you paste or send to a chat assistant (browser/src/keys.js is made from this list by browser/tools/build_keys.py). `browser_only` ones are too common in example code to pause a commit for. Patterns must work in both Python and JavaScript: no inline flags, put them in `flags`. `hide` tells the extension what to hide: `block` the whole key block, `password` only the password part of the address.",
+    "formats": [
+      {
+        "what": "a private key",
+        "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+        "hide": "block"
+      },
+      {
+        "what": "a GitHub token",
+        "pattern": "\\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
+      },
+      {
+        "what": "a GitLab token",
+        "pattern": "\\bglpat-[A-Za-z0-9_-]{20,}"
+      },
+      {
+        "what": "an API key (sk-…)",
+        "pattern": "\\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}"
+      },
+      {
+        "what": "a live payment key",
+        "pattern": "\\b[rs]k_live_[A-Za-z0-9]{10,}"
+      },
+      {
+        "what": "a webhook signing secret",
+        "pattern": "\\bwhsec_[A-Za-z0-9]{24,}"
+      },
+      {
+        "what": "an AWS access key",
+        "pattern": "\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
+      },
+      {
+        "what": "an Azure storage key",
+        "pattern": "AccountKey=[A-Za-z0-9+/]{40,}={0,2}"
+      },
+      {
+        "what": "a Google API key",
+        "pattern": "\\bAIza[0-9A-Za-z_-]{30,}"
+      },
+      {
+        "what": "a Google OAuth client secret",
+        "pattern": "\\bGOCSPX-[A-Za-z0-9_-]{24,}"
+      },
+      {
+        "what": "a Slack token",
+        "pattern": "\\bxox[abposr]-[A-Za-z0-9-]{10,}"
+      },
+      {
+        "what": "an npm token",
+        "pattern": "\\bnpm_[A-Za-z0-9]{36}\\b"
+      },
+      {
+        "what": "a PyPI token",
+        "pattern": "\\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{40,}"
+      },
+      {
+        "what": "a Hugging Face token",
+        "pattern": "\\bhf_[A-Za-z0-9]{30,}\\b"
+      },
+      {
+        "what": "a SendGrid key",
+        "pattern": "\\bSG\\.[A-Za-z0-9_-]{16,32}\\.[A-Za-z0-9_-]{30,64}"
+      },
+      {
+        "what": "a Shopify token",
+        "pattern": "\\bshp(?:at|ss|ca|pa)_[a-fA-F0-9]{32}\\b"
+      },
+      {
+        "what": "a DigitalOcean token",
+        "pattern": "\\bdo[por]_v1_[a-f0-9]{64}\\b"
+      },
+      {
+        "what": "a Telegram bot token",
+        "pattern": "\\b[0-9]{8,10}:AA[A-Za-z0-9_-]{33}\\b"
+      },
+      {
+        "what": "a login token (JWT)",
+        "pattern": "\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}",
+        "browser_only": true
+      },
+      {
+        "what": "a web address with a password in it",
+        "pattern": "\\b[A-Za-z][A-Za-z0-9+.-]{1,20}://[^\\s:/@\"'<>]{1,64}:[^\\s/@\"'<>]{3,128}@[^\\s/\"'<>]{2,}",
+        "browser_only": true,
+        "hide": "password"
+      }
+    ]
   }
 }

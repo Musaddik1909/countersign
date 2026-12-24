@@ -1,0 +1,35 @@
+:root {
+  --bg: #f6f7f6; --surface: #ffffff; --ink: #1c1f1d; --muted: #59605c; --line: rgba(28, 31, 29, .13);
+  --accent: #1f6f50; --on-accent: #ffffff; --good: #1f6f50; --bad: #a23b2a; --chip: #eef1ef;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #151816; --surface: #1d211f; --ink: #eceeed; --muted: #a6ada9; --line: rgba(236, 238, 237, .13);
+    --accent: #63c39a; --on-accent: #0c1612; --good: #63c39a; --bad: #e58b78; --chip: #262b28; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+h1 { font-size: 20px; line-height: 1.25; font-weight: 600; margin: 0; text-wrap: balance; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+a { color: var(--accent); }
+button { font: inherit; font-weight: 500; border-radius: 8px; padding: 7px 14px; cursor: pointer; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.danger { color: var(--bad); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type="text"], textarea { font: inherit; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); }
+textarea { resize: vertical; min-height: 84px; }
+code, .mono { font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; display: grid; gap: 14px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.check input { margin: 3px 0 0; accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--good); }
+.status-good { color: var(--good); }
+.status-bad { color: var(--bad); }

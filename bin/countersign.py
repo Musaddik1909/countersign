@@ -49,7 +49,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 ROOT = Path(__file__).resolve().parent.parent
 
 # ═══════════════════════════════════════════════════════════════════════ storage ══
@@ -3246,16 +3246,21 @@ _GIT_BUILTINS = {
     "merge-subtree", "submodule--helper", "checkout--worker", "pickaxe"}
 
 
-# Keys in a format that gives them away: none of these belong in a commit
-_KEY_FORMATS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "a GitHub token"),
-    (re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}"), "an API key (sk-…)"),
-    (re.compile(r"\b[rs]k_live_[A-Za-z0-9]{10,}"), "a live payment key"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "an AWS access key"),
-    (re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"), "a Google API key"),
-    (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "a Slack token"),
-]
+def _key_formats() -> list:
+    """Keys in a format that gives them away (countersign_knowledge.json, `key_formats`): none of these belong in a
+    commit. The browser extension is built from the same list; the ones marked `browser_only` are left to it."""
+    out = []
+    for f in (_KNOW.get("key_formats") or {}).get("formats") or ():
+        if not isinstance(f, dict) or f.get("browser_only"):
+            continue
+        try:
+            out.append((re.compile(f["pattern"], re.IGNORECASE if "i" in str(f.get("flags", "")) else 0), str(f["what"])))
+        except (KeyError, TypeError, re.error):
+            continue
+    return out
+
+
+_KEY_FORMATS = _key_formats()
 _DIFF_LIMIT = 2_000_000
 
 
